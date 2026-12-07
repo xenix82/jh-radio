@@ -106,7 +106,11 @@ class RadioHandler extends BaseAudioHandler {
   }
 
   @override
-  Future<void> play() => player.play();
+  /// 라이브라 일시정지 뒤 이어 듣기는 의미가 없다: 스트림을 새로 열어 지금 방송으로 바로 간다.
+  Future<void> play() async {
+    final c = current;
+    if (c != null) await playChannel(c);
+  }
 
   @override
   Future<void> pause() => player.pause();
