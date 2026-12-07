@@ -1,52 +1,831 @@
-import 'package:just_audio/just_audio.dart';
+import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:math' as math;
+
+import 'package:audio_service/audio_service.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 
-// 스파이크용(Task 2): 실행 시 --dart-define=STREAM_URL=<url> 로 주입. Task 3에서 제거.
-const _url = String.fromEnvironment('STREAM_URL');
+import 'audio_handler.dart';
+import 'channel.dart';
+import 'favorites.dart';
+import 'schedule.dart';
 
-void main() => runApp(const MaterialApp(home: SpikePage()));
+late final RadioHandler handler;
 
-class SpikePage extends StatefulWidget {
-  const SpikePage({super.key});
-  @override
-  State<SpikePage> createState() => _SpikePageState();
+/// 1분마다 바뀌는 시계. 현재 프로그램/진행 막대가 이걸 듣고 다시 그린다.
+final clock = ValueNotifier(DateTime.now());
+
+const _bg = Color(0xFF030303);
+const _accent = Color(0xFFFF0033);
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  handler = Platform.isAndroid
+      ? await AudioService.init(
+          builder: RadioHandler.new,
+          config: const AudioServiceConfig(
+            androidNotificationChannelId: 'local.radio.app.playback',
+            androidNotificationChannelName: '라디오 재생',
+          ),
+        )
+      : RadioHandler(); // ponytail: Windows는 audio_service 미지원, 미디어 키/트레이는 추후
+  Timer.periodic(const Duration(minutes: 1), (_) => clock.value = DateTime.now());
+  handler.describe = describeChannel;
+  clock.addListener(handler.refreshMediaItem); // 프로그램이 바뀌면 알림도 바뀐다
+  runApp(MaterialApp(
+    title: 'JH 라디오',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      // Windows 기본(Segoe UI)은 한글이 없어 섞여 보인다 → 맑은 고딕. Android는 시스템 기본.
+      fontFamily: Platform.isWindows ? 'Malgun Gothic' : null,
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: _bg,
+      colorScheme: ColorScheme.fromSeed(
+          seedColor: _accent, brightness: Brightness.dark, surface: _bg),
+      appBarTheme: const AppBarTheme(backgroundColor: _bg, scrolledUnderElevation: 0),
+    ),
+    home: const ChannelListPage(),
+  ));
 }
 
-class _SpikePageState extends State<SpikePage> {
-  final _player = AudioPlayer();
-  String _status = 'idle';
+// ---------- 편성표 캐시: 30분(정각/30분)마다 새로 받는다 ----------
 
-  Future<void> _toggle() async {
-    try {
-      if (_player.playing) {
-        await _player.stop();
-        setState(() => _status = 'stopped');
-      } else {
-        await _player.setUrl(_url);
-        setState(() => _status = 'playing');
-        await _player.play();
-      }
-    } catch (e) {
-      setState(() => _status = 'error: $e');
-    }
+final _sched = <String, (String, Future<List<Program>>)>{};
+final _lastGood = <String, List<Program>>{};
+
+Future<List<Program>> scheduleOf(Channel c) {
+  final n = DateTime.now();
+  final slot = '${n.year}${n.month}${n.day}-${n.hour}-${n.minute ~/ 30}';
+  final hit = _sched[c.id];
+  if (hit != null && hit.$1 == slot) return hit.$2;
+  // 실패하면 마지막으로 받은 편성표를 계속 쓴다.
+  final f = fetchSchedule(c, n).then((l) => _lastGood[c.id] = l,
+      onError: (_) => _lastGood[c.id] ?? <Program>[]);
+  _sched[c.id] = (slot, f);
+  return f;
+}
+
+/// '제목 · DJ 이름 · 19:00–21:00'
+String _progLine(Program p) => [
+      p.title.trim(),
+      if (p.host.isNotEmpty) 'DJ ${p.host}',
+      '${_hm(p.start)}–${_hm(p.end)}',
+    ].join(' · ');
+
+String _hm(DateTime t) =>
+    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+double _progress(Program p, DateTime now) =>
+    (now.difference(p.start).inSeconds / p.end.difference(p.start).inSeconds)
+        .clamp(0.0, 1.0);
+
+/// 현재 프로그램을 받아 그리는 위젯. 1분마다, 편성표가 새로 오면 다시 그린다.
+class NowProgram extends StatelessWidget {
+  final Channel channel;
+  final Widget Function(BuildContext, Program? now, Program? next) builder;
+  const NowProgram({super.key, required this.channel, required this.builder});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: clock,
+        builder: (context, now, _) => FutureBuilder<List<Program>>(
+          future: scheduleOf(channel),
+          builder: (context, snap) => builder(context,
+              currentProgram(snap.data ?? const [], now), nextProgram(snap.data ?? const [], now)),
+        ),
+      );
+}
+
+// ---------- 방송국 아트 타일 (로고 대신 색 + 글자) ----------
+
+const _stationColors = {
+  'kbs': [Color(0xFF1D4ED8), Color(0xFF60A5FA)],
+  'mbc': [Color(0xFFBE123C), Color(0xFFFB7185)],
+  'sbs': [Color(0xFFC2410C), Color(0xFFFBBF24)],
+  'cbs': [Color(0xFF6D28D9), Color(0xFFC084FC)],
+  'tbs': [Color(0xFF047857), Color(0xFF34D399)],
+  'bbs': [Color(0xFFA16207), Color(0xFFFDE047)],
+};
+
+String _station(Channel c) => c.id.split('-').first;
+
+/// 방송국 공식 로고. 못 찾은 곳(SBS, TBS, BBS)은 색 타일.
+const _logos = {
+  'kbs': 'https://res.static.kbs.co.kr/favorite.png',
+  'mbc': 'https://www.google.com/s2/favicons?domain=imbc.com&sz=256',
+  'cbs': 'https://www.cbs.co.kr/data/cbs/upload/save/company/cbs16901960123237.png',
+};
+
+/// 알림/잠금 화면: 제목=현재 프로그램, 다음 줄=다음 프로그램, 그림=프로그램 이미지 또는 로고.
+Future<MediaItem> describeChannel(Channel c) async {
+  final l = await scheduleOf(c);
+  final now = DateTime.now();
+  final p = currentProgram(l, now), n = nextProgram(l, now);
+  final art = p?.image ?? _logos[_station(c)];
+  return MediaItem(
+    id: c.id,
+    title: p == null ? c.name : [p.title.trim(), if (p.host.isNotEmpty) 'DJ ${p.host}'].join(' · '),
+    artist: n == null ? c.name : '다음 ${_hm(n.start)} ${n.title.trim()}',
+    album: c.name,
+    artUri: art == null ? null : Uri.parse(art),
+  );
+}
+
+List<Color> _colorsOf(Channel c) =>
+    _stationColors[_station(c)] ?? const [Colors.grey, Colors.blueGrey];
+
+class StationArt extends StatelessWidget {
+  final Channel channel;
+  final double size;
+  final bool playing;
+  const StationArt({super.key, required this.channel, required this.size, this.playing = false});
+
+  @override
+  Widget build(BuildContext context) => NowProgram(
+        channel: channel,
+        builder: (context, p, _) {
+          final url = p?.image ?? _logos[_station(channel)];
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(size * 0.08),
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: Stack(fit: StackFit.expand, children: [
+                url == null
+                    ? _colorTile()
+                    : Container(
+                        color: Colors.white, // 로고는 흰 바탕에
+                        padding: p?.image == null ? EdgeInsets.all(size * 0.12) : null,
+                        child: Image.network(url,
+                            fit: p?.image == null ? BoxFit.contain : BoxFit.cover,
+                            errorBuilder: (_, _, _) => _colorTile()),
+                      ),
+                if (playing)
+                  Container(
+                    color: Colors.black54,
+                    alignment: Alignment.center,
+                    child: Equalizer(size: size * 0.4),
+                  ),
+              ]),
+            ),
+          );
+        },
+      );
+
+  Widget _colorTile() {
+    final sub = channel.name.split(' ').skip(1).join(' ').split(' (').first;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.08),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+            gradient: LinearGradient(
+                colors: _colorsOf(channel),
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight)),
+        child: Stack(alignment: Alignment.center, children: [
+          Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Text(_station(channel).toUpperCase(),
+                style: TextStyle(
+                    fontSize: size * 0.24, fontWeight: FontWeight.w900, color: Colors.white)),
+            Text(sub,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: size * 0.13, color: Colors.white70)),
+          ]),
+        ]),
+      ),
+    );
   }
+}
+
+/// 재생 중 표시용 막대 3개 애니메이션.
+class Equalizer extends StatefulWidget {
+  final double size;
+  final Color color;
+  const Equalizer({super.key, required this.size, this.color = Colors.white});
+  @override
+  State<Equalizer> createState() => _EqualizerState();
+}
+
+class _EqualizerState extends State<Equalizer> with SingleTickerProviderStateMixin {
+  late final _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat();
 
   @override
   void dispose() {
-    _player.dispose();
+    _c.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+  Widget build(BuildContext context) => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) => SizedBox(
+          width: widget.size,
+          height: widget.size,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              Text(_url.isEmpty ? 'STREAM_URL 없음' : _status),
-              ElevatedButton(onPressed: _toggle, child: const Text('재생/정지')),
+              for (var i = 0; i < 3; i++)
+                Container(
+                  width: widget.size / 5,
+                  height: widget.size *
+                      (0.3 + 0.7 * (0.5 + 0.5 * math.sin((_c.value + i * 0.33) * 2 * math.pi))),
+                  decoration: BoxDecoration(
+                      color: widget.color, borderRadius: BorderRadius.circular(2)),
+                ),
             ],
           ),
         ),
+      );
+}
+
+// ---------- 채널 목록 ----------
+
+class ChannelListPage extends StatefulWidget {
+  const ChannelListPage({super.key});
+  @override
+  State<ChannelListPage> createState() => _ChannelListPageState();
+}
+
+class _ChannelListPageState extends State<ChannelListPage> {
+  final _fav = Favorites();
+  final _order = ChannelOrder();
+  List<Channel> _all = [];
+  Set<String> _favs = {};
+  bool _onlyFavs = false;
+
+  @override
+  void initState() {
+    super.initState();
+    () async {
+      final all = await loadChannels();
+      final order = await _order.load();
+      final favs = await _fav.load();
+      setState(() {
+        _all = applyOrder(all, order, (c) => c.id);
+        _favs = favs;
+      });
+      _syncFavorites();
+    }();
+  }
+
+  /// 앞/뒤 넘기기용: 즐겨찾기를 화면 순서대로 handler에 넘긴다.
+  void _syncFavorites() {
+    handler.favorites = _all.where((c) => _favs.contains(c.id)).toList();
+    handler.playbackState.add(handler.playbackState.value); // 넘기기 버튼 활성 상태 갱신
+  }
+
+  List<Channel> get _visible =>
+      _onlyFavs ? _all.where((c) => _favs.contains(c.id)).toList() : _all;
+
+  Future<void> _toggleFav(String id) async {
+    await _fav.toggle(id);
+    final s = await _fav.load();
+    setState(() => _favs = s);
+    _syncFavorites();
+  }
+
+  void _reorder(int oldIndex, int newIndex) {
+    final ids = moveVisible([for (final c in _all) c.id],
+        [for (final c in _visible) c.id], oldIndex, newIndex);
+    final byId = {for (final c in _all) c.id: c};
+    setState(() => _all = [for (final id in ids) byId[id]!]);
+    _order.save(ids);
+    _syncFavorites();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: const Row(children: [
+            Icon(Icons.radio, color: _accent),
+            SizedBox(width: 8),
+            Text('JH 라디오', style: TextStyle(fontWeight: FontWeight.w800)),
+          ]),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(48),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Row(children: [
+                _chip('전체', !_onlyFavs, () => setState(() => _onlyFavs = false)),
+                const SizedBox(width: 8),
+                _chip('즐겨찾기', _onlyFavs, () => setState(() => _onlyFavs = true)),
+              ]),
+            ),
+          ),
+        ),
+        body: StreamBuilder<PlaybackState>(
+          stream: handler.playbackState,
+          builder: (context, snap) {
+            final playing = snap.data?.playing ?? false;
+            final list = _visible;
+            if (list.isEmpty) {
+              return Center(
+                  child: Text(_all.isEmpty ? '로딩...' : '별표를 눌러 즐겨찾기를 추가하세요',
+                      style: const TextStyle(color: Colors.white54)));
+            }
+            return ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.only(bottom: 8),
+              itemCount: list.length,
+              onReorderItem: _reorder,
+              itemBuilder: (context, i) => _tile(list[i], i, playing),
+            );
+          },
+        ),
+        bottomNavigationBar: const MiniPlayer(),
+      );
+
+  Widget _chip(String label, bool selected, VoidCallback onTap) => ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        showCheckmark: false,
+        onSelected: (_) => onTap(),
+        selectedColor: Colors.white,
+        labelStyle: TextStyle(
+            color: selected ? Colors.black : Colors.white, fontWeight: FontWeight.w600),
+        backgroundColor: Colors.white10,
+        side: BorderSide.none,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      );
+
+  Widget _tile(Channel c, int i, bool playing) {
+    final isCurrent = c == handler.current;
+    final fav = _favs.contains(c.id);
+    return Material(
+      key: ValueKey(c.id),
+      color: isCurrent ? Colors.white.withValues(alpha: 0.06) : _bg,
+      child: InkWell(
+        onTap: () => isCurrent ? showPlayer(context) : handler.playChannel(c),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(children: [
+            StationArt(channel: c, size: 52, playing: isCurrent && playing),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(c.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: isCurrent ? _accent : Colors.white)),
+                const SizedBox(height: 2),
+                NowProgram(
+                  channel: c,
+                  builder: (context, p, next) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(p?.title ?? ' ',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                        if (p != null)
+                          Text(
+                              [
+                                if (p.host.isNotEmpty) 'DJ ${p.host}',
+                                '${_hm(p.start)}–${_hm(p.end)}',
+                              ].join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                        if (isCurrent && next != null)
+                          Text('다음 · ${_progLine(next)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white24, fontSize: 12)),
+                      ]),
+                ),
+              ]),
+            ),
+            IconButton(
+              icon: Icon(fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                  color: fav ? Colors.amber : Colors.white38),
+              onPressed: () => _toggleFav(c.id),
+            ),
+            if (hasSchedule(c))
+              IconButton(
+                icon: const Icon(Icons.calendar_month_outlined, color: Colors.white54),
+                tooltip: '편성표',
+                onPressed: () => openSchedule(context, c),
+              ),
+            ReorderableDragStartListener(
+              index: i,
+              child: const Padding(
+                padding: EdgeInsets.all(8),
+                child: Icon(Icons.drag_handle, color: Colors.white38),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+// ---------- 하단 미니 플레이어 ----------
+
+String _status(Channel c, bool playing) => handler.error != null
+    ? '불러올 수 없음: ${handler.error}'
+    : playing
+        ? c.name
+        : '${c.name} · 연결 중/일시정지';
+
+class MiniPlayer extends StatelessWidget {
+  const MiniPlayer({super.key});
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<PlaybackState>(
+        stream: handler.playbackState,
+        builder: (context, snap) {
+          final c = handler.current;
+          if (c == null) return const SizedBox.shrink();
+          final playing = snap.data?.playing ?? false;
+          return Material(
+            color: const Color(0xFF212121),
+            child: SafeArea(
+              top: false,
+              child: InkWell(
+                onTap: () => showPlayer(context),
+                child: NowProgram(
+                  channel: c,
+                  builder: (context, p, next) => Column(mainAxisSize: MainAxisSize.min, children: [
+                    LinearProgressIndicator(
+                      value: p == null ? 0 : _progress(p, clock.value),
+                      minHeight: 2,
+                      color: _accent,
+                      backgroundColor: Colors.white12,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
+                      child: Row(children: [
+                        StationArt(channel: c, size: 44),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(p?.title ?? c.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Text(_status(c, playing),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: handler.error != null ? _accent : Colors.white60)),
+                          ]),
+                        ),
+                        if (Platform.isAndroid)
+                          IconButton(
+                            icon: const Icon(Icons.music_note_rounded),
+                            tooltip: '노래 찾기',
+                            onPressed: () => identifySong(context),
+                          ),
+                        _skipButton(-1, 28),
+                        IconButton(
+                          iconSize: 32,
+                          icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                          onPressed: playing ? handler.pause : handler.play,
+                        ),
+                        _skipButton(1, 28),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+}
+
+/// 즐겨찾기 사이 앞(-1)/뒤(+1) 넘기기. 즐겨찾기가 없으면 비활성.
+Widget _skipButton(int d, double size) => IconButton(
+      iconSize: size,
+      visualDensity: VisualDensity.compact,
+      tooltip: d > 0 ? '다음 즐겨찾기' : '이전 즐겨찾기',
+      icon: Icon(d > 0 ? Icons.skip_next_rounded : Icons.skip_previous_rounded),
+      onPressed: handler.favorites.isEmpty
+          ? null
+          : (d > 0 ? handler.skipToNext : handler.skipToPrevious),
+    );
+
+// ---------- 노래 찾기 (Android: Shazam → 구글 노래 검색) ----------
+
+Future<void> identifySong(BuildContext context) async {
+  final opened = await songChannel.invokeMethod<String>('identify');
+  if (opened == null && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Shazam이나 구글 앱이 없어 노래 찾기를 열 수 없습니다')));
+  }
+}
+
+// ---------- 전체 화면 플레이어 ----------
+
+void showPlayer(BuildContext context) => showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const PlayerSheet(),
+    );
+
+Widget _onAirBadge() => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(color: _accent, borderRadius: BorderRadius.circular(4)),
+      child: const Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.circle, size: 8, color: Colors.white),
+        SizedBox(width: 6),
+        Text('ON AIR', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+      ]),
+    );
+
+class PlayerSheet extends StatelessWidget {
+  const PlayerSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<PlaybackState>(
+        stream: handler.playbackState,
+        builder: (context, snap) {
+          final c = handler.current;
+          if (c == null) return const SizedBox.shrink();
+          final playing = snap.data?.playing ?? false;
+          final colors = _colorsOf(c);
+          final art = math.min(MediaQuery.sizeOf(context).width - 64, 320.0);
+          return Container(
+            height: MediaQuery.sizeOf(context).height,
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [colors[0].withValues(alpha: 0.55), _bg, _bg],
+              ),
+            ),
+            child: NowProgram(
+              channel: c,
+              builder: (context, p, next) => Column(children: [
+                Row(children: [
+                  IconButton(
+                    icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 32),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                  const Spacer(),
+                  if (playing && handler.error == null) _onAirBadge(),
+                  const SizedBox(width: 16),
+                ]),
+                const Spacer(),
+                Container(
+                  decoration: BoxDecoration(boxShadow: [
+                    BoxShadow(color: colors[0].withValues(alpha: 0.5), blurRadius: 40)
+                  ]),
+                  child: StationArt(channel: c, size: art, playing: playing),
+                ),
+                const SizedBox(height: 32),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 32),
+                  child: Column(children: [
+                    Text(p?.title ?? c.name,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                    const SizedBox(height: 6),
+                    Text(_status(c, playing),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            color: handler.error != null ? _accent : Colors.white60)),
+                    const SizedBox(height: 24),
+                    if (p != null) ...[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: _progress(p, clock.value),
+                          minHeight: 4,
+                          color: Colors.white,
+                          backgroundColor: Colors.white24,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(children: [
+                        Text(_hm(p.start),
+                            style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                        const Spacer(),
+                        Text(_hm(p.end),
+                            style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                      ]),
+                    ],
+                    if (next != null) ...[
+                      const SizedBox(height: 12),
+                      Text('다음 · ${_progLine(next)}',
+                          textAlign: TextAlign.center,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white30, fontSize: 13)),
+                    ],
+                  ]),
+                ),
+                const SizedBox(height: 16),
+                Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                  IconButton(
+                    iconSize: 32,
+                    icon: const Icon(Icons.stop_rounded),
+                    onPressed: () {
+                      handler.stop();
+                      Navigator.pop(context);
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  _skipButton(-1, 36),
+                  const SizedBox(width: 8),
+                  IconButton.filled(
+                    iconSize: 48,
+                    style: IconButton.styleFrom(
+                        backgroundColor: Colors.white, foregroundColor: Colors.black),
+                    icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
+                    onPressed: playing ? handler.pause : handler.play,
+                  ),
+                  const SizedBox(width: 8),
+                  _skipButton(1, 36),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    iconSize: 28,
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    onPressed: !hasSchedule(c) ? null : () => openSchedule(context, c),
+                  ),
+                ]),
+                if (Platform.isAndroid) ...[
+                  const SizedBox(height: 24),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Colors.white38),
+                        shape: const StadiumBorder()),
+                    onPressed: () => identifySong(context),
+                    icon: const Icon(Icons.music_note_rounded),
+                    label: const Text('지금 나오는 노래 찾기'),
+                  ),
+                ],
+                const Spacer(flex: 2),
+              ]),
+            ),
+          );
+        },
+      );
+}
+
+// ---------- 편성표 (오늘 하루 전체) ----------
+
+void openSchedule(BuildContext context, Channel c) =>
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => SchedulePage(channel: c)));
+
+class SchedulePage extends StatefulWidget {
+  final Channel channel;
+  const SchedulePage({super.key, required this.channel});
+  @override
+  State<SchedulePage> createState() => _SchedulePageState();
+}
+
+class _SchedulePageState extends State<SchedulePage> {
+  final _curKey = GlobalKey();
+  bool _scrolled = false;
+
+  Widget _row(Program p, {required bool past}) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          SizedBox(
+            width: 56,
+            child: Text(_hm(p.start),
+                style: TextStyle(color: past ? Colors.white24 : Colors.white70)),
+          ),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(p.title,
+                  style: TextStyle(fontSize: 15, color: past ? Colors.white30 : Colors.white)),
+              if (p.host.isNotEmpty)
+                Text('DJ ${p.host}',
+                    style: TextStyle(fontSize: 12, color: past ? Colors.white24 : Colors.white54)),
+            ]),
+          ),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: Row(children: [
+            StationArt(channel: widget.channel, size: 32),
+            const SizedBox(width: 12),
+            Expanded(child: Text('${widget.channel.name} 편성표', overflow: TextOverflow.ellipsis)),
+          ]),
+        ),
+        body: ValueListenableBuilder(
+          valueListenable: clock,
+          builder: (context, now, _) => FutureBuilder<List<Program>>(
+            future: scheduleOf(widget.channel),
+            builder: (context, snap) {
+              if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+              // 오늘 하루 전체 (자정을 넘겨 이어지는 프로그램 포함)
+              final today = DateTime(now.year, now.month, now.day);
+              final list = snap.data!
+                  .where((p) =>
+                      p.end.isAfter(today) &&
+                      p.start.isBefore(today.add(const Duration(days: 1))))
+                  .toList();
+              if (list.isEmpty) return const Center(child: Text('편성표 정보 없음'));
+              final cur = currentProgram(list, now);
+              // 처음 열 때 한 번, 방송 중인 프로그램이 보이도록 스크롤
+              if (!_scrolled) {
+                _scrolled = true;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  final ctx = _curKey.currentContext;
+                  if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0.3);
+                });
+              }
+              return SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(children: [
+                  for (final p in list)
+                    p == cur
+                        ? _OnAirCard(key: _curKey, program: p, channel: widget.channel, now: now)
+                        : _row(p, past: p.end.isBefore(now)),
+                ]),
+              );
+            },
+          ),
+        ),
+      );
+}
+
+class _OnAirCard extends StatelessWidget {
+  final Program program;
+  final Channel channel;
+  final DateTime now;
+  const _OnAirCard(
+      {super.key, required this.program, required this.channel, required this.now});
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<PlaybackState>(
+        stream: handler.playbackState,
+        builder: (context, snap) {
+          final colors = _colorsOf(channel);
+          final listening = channel == handler.current && (snap.data?.playing ?? false);
+          return Container(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              gradient: LinearGradient(colors: [
+                colors[0].withValues(alpha: 0.45),
+                colors[1].withValues(alpha: 0.15),
+              ]),
+              border: Border.all(color: colors[1].withValues(alpha: 0.6)),
+            ),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                _onAirBadge(),
+                const SizedBox(width: 8),
+                Text('${_hm(program.start)} – ${_hm(program.end)}',
+                    style: const TextStyle(color: Colors.white70)),
+                const Spacer(),
+                if (listening) const Equalizer(size: 18, color: _accent),
+              ]),
+              const SizedBox(height: 10),
+              Text(program.title,
+                  style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+              if (program.host.isNotEmpty)
+                Text('DJ ${program.host}', style: const TextStyle(color: Colors.white70)),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: _progress(program, now),
+                  minHeight: 4,
+                  color: Colors.white,
+                  backgroundColor: Colors.white24,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text('${program.end.difference(now).inMinutes}분 남음',
+                  style: const TextStyle(color: Colors.white60, fontSize: 12)),
+              if (!listening) ...[
+                const SizedBox(height: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white, foregroundColor: Colors.black),
+                  onPressed: () => handler.playChannel(channel),
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('지금 듣기'),
+                ),
+              ],
+            ]),
+          );
+        },
       );
 }

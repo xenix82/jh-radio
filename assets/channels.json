@@ -1,0 +1,74 @@
+[
+  {
+    "id": "kbs-1radio",
+    "name": "KBS 1라디오",
+    "resolver": "kbs",
+    "code": "21"
+  },
+  {
+    "id": "kbs-2radio",
+    "name": "KBS 2라디오 (해피FM)",
+    "resolver": "kbs",
+    "code": "22"
+  },
+  {
+    "id": "kbs-1fm",
+    "name": "KBS 클래식FM",
+    "resolver": "kbs",
+    "code": "24"
+  },
+  {
+    "id": "kbs-2fm",
+    "name": "KBS 쿨FM",
+    "resolver": "kbs",
+    "code": "25"
+  },
+  {
+    "id": "mbc-fm4u",
+    "name": "MBC FM4U",
+    "resolver": "mbc",
+    "code": "mfm"
+  },
+  {
+    "id": "mbc-sfm",
+    "name": "MBC 표준FM",
+    "resolver": "mbc",
+    "code": "sfm"
+  },
+  {
+    "id": "sbs-power",
+    "name": "SBS 파워FM",
+    "resolver": "sbs",
+    "code": "S07"
+  },
+  {
+    "id": "sbs-love",
+    "name": "SBS 러브FM",
+    "resolver": "sbs",
+    "code": "S08"
+  },
+  {
+    "id": "cbs-939",
+    "name": "CBS 표준FM",
+    "resolver": "url",
+    "code": "https://m-aac.cbs.co.kr/mweb_cbs939/_definst_/cbs939.stream/playlist.m3u8"
+  },
+  {
+    "id": "cbs-981",
+    "name": "CBS 음악FM",
+    "resolver": "url",
+    "code": "https://m-aac.cbs.co.kr/mweb_cbs981/_definst_/cbs981.stream/playlist.m3u8"
+  },
+  {
+    "id": "tbs-fm",
+    "name": "TBS FM",
+    "resolver": "url",
+    "code": "https://cdnfm.tbs.seoul.kr/tbs/_definst_/tbs_fm_web_360.smil/playlist.m3u8"
+  },
+  {
+    "id": "bbs",
+    "name": "BBS 불교방송",
+    "resolver": "url",
+    "code": "https://bbslive.clouducs.com/bbsradio-mlive/radio.stream/playlist.m3u8"
+  }
+]
