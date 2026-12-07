@@ -13,15 +13,33 @@
 - **지금/다음 프로그램**: 목록에 현재 프로그램, DJ, 방송 시간, 다음 프로그램 표시. 프로그램 공식 이미지 사용
 - **즐겨찾기와 순서**: 별표로 즐겨찾기, 핸들을 끌어서 채널 순서 변경, 즐겨찾기만 보기
 - **앞/뒤 넘기기**: 즐겨찾기 채널 사이를 이동 (앱, 알림창, 잠금 화면, 블루투스 이어폰)
+- **바로 지금 방송으로**: 일시정지 후 재생하면 멈춘 지점이 아니라 지금 나오는 방송으로 이동
 - **백그라운드 재생 (Android)**: 화면을 꺼도 계속 재생, 알림창과 잠금 화면에 프로그램명, 다음 프로그램, 이미지 표시
 - **노래 찾기 (Android)**: 버튼 한 번으로 Shazam(없으면 구글 노래 검색) 실행
 
-## 실행
+## 설치 (Flutter 없이)
+
+[Releases](https://github.com/xenix82/jh-radio/releases/latest)에서 받는다.
+
+**Android**
+1. `jh-radio-android-x.y.z.apk`를 폰에서 받는다.
+2. 파일을 누르고 "출처를 알 수 없는 앱 설치"를 한 번 허용하면 설치된다.
+
+**Windows**
+1. `jh-radio-windows-x.y.z.zip`을 받아 원하는 폴더에 압축을 푼다.
+2. `app.exe`를 실행한다. (바탕화면 바로가기를 만들어 두면 편하다)
+3. "VCRUNTIME140.dll이 없습니다" 오류가 나면 [Visual C++ 재배포 가능 패키지(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)를 설치한다.
+
+## 개발 실행
 
 ```sh
 flutter run -d windows        # Windows
 flutter run -d <기기 ID>       # Android 폰
 flutter test                  # 테스트
+
+# 배포 파일 만들기
+flutter build apk --release       # build/app/outputs/flutter-apk/app-release.apk
+flutter build windows --release   # build/windows/x64/runner/Release/ 폴더 전체
 ```
 
 ## 구조
