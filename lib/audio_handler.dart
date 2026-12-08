@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:media_kit/media_kit.dart';
@@ -28,9 +31,77 @@ class RadioHandler extends BaseAudioHandler {
     player.stream.playing.listen((_) => _publish());
     player.stream.buffering.listen((_) => _publish());
     player.stream.error.listen((e) {
-      error = e;
-      _publish();
+      // 일시정지/정지 뒤의 오류는 우리가 끊어서 난 것이라 무시 (에러 문구는 _open 실패/재연결 포기 때만).
+      // 재생 중이면 다시 연결. 채널을 바꾼 직후의 오류는 대개 이전 스트림이 끊긴 것이라 잠시 지켜본다.
+      if (!_want) return;
+      _justOpened ? _recheck('player error: $e') : _retry('player error: $e');
     });
+    // 라이브는 끝나지 않는다: 끝났다면 중계가 끊긴 것 → 다시 연결.
+    // 채널을 바꿀 때 이전 스트림의 '끝남'이 늦게 올 수 있어 열고 5초간은 무시 (중계는 25초 전엔 안 끊는다).
+    player.stream.completed.listen((v) {
+      if (v) _justOpened ? _recheck('completed') : _retry('completed');
+    });
+    // 소리가 실제로 나오기 시작하면 재연결 횟수를 처음부터 (두 이벤트 순서는 그때그때 다르다)
+    void resetIfSounding() {
+      if (player.state.playing && !player.state.buffering) _retries = 0;
+    }
+    player.stream.buffering.listen((_) => resetIfSounding());
+    player.stream.playing.listen((_) => resetIfSounding());
+  }
+
+  /// 열고 5초 안의 오류/끝남은 대개 이전 스트림 것: 10초 뒤에도 같은 열기인데 소리가 안 나오면 재연결.
+  /// (버퍼링에 멈춘 경우도 포함. SBS처럼 첫 소리가 늦은 채널도 10초면 나온다.)
+  void _recheck(String why) {
+    final g = _openGen; // 일시정지/다른 채널/재연결이면 번호가 바뀌어 무시된다
+    Timer(const Duration(seconds: 10), () {
+      final sounding = player.state.playing && !player.state.buffering;
+      if (g == _openGen && _want && !sounding) _retry(why);
+    });
+  }
+
+  /// 사용자가 듣고 싶어 하는 상태 (재생 누름 ~ 일시정지/정지 누름). 이때만 재연결과 잠금.
+  bool _want = false;
+  int _retries = 0;
+  DateTime _openedAt = DateTime(2000);
+  int _openGen = 0; // 열기 요청 번호: 늦게 끝난 이전 요청이 재생을 덮어쓰지 않게
+  Timer? _retryTimer;
+
+  bool get _justOpened => DateTime.now().difference(_openedAt) < const Duration(seconds: 5);
+
+  /// 끊기면 2, 5, 10, 30, 30...초 간격으로 다시 연결 (주소도 새로 받는다). 약 12분 실패하면 포기.
+  void _retry(String why) {
+    final c = current;
+    if (!_want || c == null || _retryTimer != null) return;
+    if (_retries >= 26) { // 2+5+10+30×23 ≈ 12분
+      log('reconnect give up: $why');
+      _setWant(false);
+      error = '연결이 계속 끊깁니다';
+      player.stop();
+      relay.stop();
+      _publish();
+      return;
+    }
+    final wait = const [2, 5, 10, 30][_retries.clamp(0, 3)];
+    _retries++;
+    log('reconnect #$_retries in ${wait}s: $why');
+    _retryTimer = Timer(Duration(seconds: wait), () {
+      _retryTimer = null;
+      if (_want && current == c) _open(c);
+    });
+  }
+
+  /// 화면이 꺼져도 CPU/Wi-Fi가 잠들지 않게 (Android, 재생 중에만).
+  void _setWant(bool v) {
+    if (!v) {
+      _openGen++; // 진행 중인 열기 취소
+      _retryTimer?.cancel();
+      _retryTimer = null;
+    }
+    if (_want == v) return;
+    _want = v;
+    if (Platform.isAndroid) {
+      songChannel.invokeMethod('lock', v).catchError((Object e) => log('lock 실패: $e'));
+    }
   }
 
   void _publish() {
@@ -55,8 +126,8 @@ class RadioHandler extends BaseAudioHandler {
     ));
   }
 
-  /// 앞/뒤 넘기기 대상: 즐겨찾기 채널 (화면에서 정한 순서). UI가 바뀔 때마다 넣어준다.
-  List<Channel> favorites = [];
+  /// 앞/뒤 넘기기 대상: 전체 채널 (화면 목록 순서). UI가 바뀔 때마다 넣어준다.
+  List<Channel> channels = [];
 
   @override
   Future<void> skipToNext() => _skip(1);
@@ -65,7 +136,7 @@ class RadioHandler extends BaseAudioHandler {
   Future<void> skipToPrevious() => _skip(-1);
 
   Future<void> _skip(int d) async {
-    final c = neighbor(favorites, current, d);
+    final c = neighbor(channels, current, d);
     if (c != null) await playChannel(c);
   }
 
@@ -84,7 +155,17 @@ class RadioHandler extends BaseAudioHandler {
   }
 
   Future<void> playChannel(Channel c) async {
+    _retries = 0;
+    _setWant(false); // 진행 중인 재연결 취소
+    _setWant(true);
+    await _open(c);
+  }
+
+  Future<void> _open(Channel c) async {
+    final gen = ++_openGen;
+    bool stale() => gen != _openGen || !_want;
     log('play ${c.id}');
+    _openedAt = DateTime.now();
     current = c;
     error = null;
     mediaItem.add(MediaItem(id: c.id, title: c.name));
@@ -95,13 +176,22 @@ class RadioHandler extends BaseAudioHandler {
       // 중계 데이터 공백이 5초를 넘으면 mpv가 스트림 끝으로 판단하고 멈춘다.
       await (player.platform as NativePlayer)
           .setProperty('network-timeout', '30');
-      final local = await relay.start(await resolveStreamUrl(c));
-      await player.open(Media(local));
-    } catch (e) {
-      if (current == c) {
-        error = e.toString();
-        _publish();
+      final url = await resolveStreamUrl(c);
+      if (stale()) return; // 그사이 일시정지/정지/다른 채널
+      final local = await relay.start(url);
+      if (stale()) {
+        if (!_want) await relay.stop();
+        return;
       }
+      _openedAt = DateTime.now(); // 이전 중계가 여기서 끊긴다
+      await player.open(Media(local));
+      if (!_want) await player.stop(); // 여는 사이 일시정지/정지 (다른 채널이면 _want는 true)
+    } catch (e) {
+      if (stale()) return;
+      // 주소/중계부터 실패: 조용히 기다리게 하지 않고 바로 알린다 (재시도는 계속, 성공하면 지워진다)
+      error = '연결 실패 · 다시 시도 중';
+      _publish();
+      _retry('open: $e');
     }
   }
 
@@ -112,11 +202,18 @@ class RadioHandler extends BaseAudioHandler {
     if (c != null) await playChannel(c);
   }
 
+  /// 라이브는 이어 듣지 않으니(play가 새로 연다) 일시정지 = 중계/네트워크까지 멈춤.
   @override
-  Future<void> pause() => player.pause();
+  Future<void> pause() async {
+    _setWant(false);
+    await player.stop();
+    await relay.stop();
+    _publish();
+  }
 
   @override
   Future<void> stop() async {
+    _setWant(false);
     current = null;
     error = null;
     await player.stop();

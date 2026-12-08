@@ -1,17 +1,37 @@
 package local.radio.app
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.os.PowerManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Android 13+: 알림 권한이 없으면 재생 알림/잠금 화면 컨트롤이 안 보인다.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local.radio.app/song")
             .setMethodCallHandler { call, result ->
-                if (call.method == "identify") result.success(identify()) else result.notImplemented()
+                when (call.method) {
+                    "identify" -> result.success(identify())
+                    "lock" -> { Locks.set(applicationContext, call.arguments as Boolean); result.success(null) }
+                    else -> result.notImplemented()
+                }
             }
     }
 
@@ -33,5 +53,31 @@ class MainActivity : AudioServiceActivity() {
             }
         }
         return null
+    }
+}
+
+/** 재생 중에만 CPU/Wi-Fi를 깨워 둔다: 화면이 꺼져도 중계(HTTP)가 멈추지 않게. */
+object Locks {
+    private var cpu: PowerManager.WakeLock? = null
+    private var wifi: WifiManager.WifiLock? = null
+
+    @SuppressLint("WakelockTimeout")
+    @Suppress("DEPRECATION")
+    fun set(ctx: Context, on: Boolean) {
+        if (on) {
+            cpu = cpu ?: (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jhradio:play")
+                .apply { setReferenceCounted(false) }
+            // ponytail: Android 14+(API 34)는 HIGH_PERF를 LOW_LATENCY로 바꾸고, 그건 화면 꺼짐/백그라운드에선 효과 없음.
+            // 대체할 잠금이 없어 그대로 둔다(13 이하에선 효과). 화면 끄고 끊기면 Wi-Fi 절전부터 의심.
+            wifi = wifi ?: (ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager)
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "jhradio:play")
+                .apply { setReferenceCounted(false) }
+            cpu!!.acquire()
+            wifi!!.acquire()
+        } else {
+            cpu?.let { if (it.isHeld) it.release() }
+            wifi?.let { if (it.isHeld) it.release() }
+        }
     }
 }

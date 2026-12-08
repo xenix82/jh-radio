@@ -3,12 +3,15 @@ import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'audio_handler.dart';
 import 'channel.dart';
 import 'favorites.dart';
+import 'log.dart';
 import 'schedule.dart';
 
 late final RadioHandler handler;
@@ -16,8 +19,15 @@ late final RadioHandler handler;
 /// 1분마다 바뀌는 시계. 현재 프로그램/진행 막대가 이걸 듣고 다시 그린다.
 final clock = ValueNotifier(DateTime.now());
 
-const _bg = Color(0xFF030303);
-const _accent = Color(0xFFFF0033);
+const _bg = Color(0xFF08111F); // 남색 바탕
+// 남색에 맞춘 푸른 회색 글자/선 (흰색 투명도 대신)
+const _text2 = Color(0xFFB4C6E0);
+const _text3 = Color(0xFF94A8C6);
+const _text4 = Color(0xFF7C90AE);
+const _text5 = Color(0xFF5B6E8C);
+const _track = Color(0xFF1E2F4C);
+const _accent = Color(0xFFFF0033); // 유튜브 레드
+const _onAirRed = Color(0xFFFF0033); // ON AIR 뱃지는 키 컬러와 상관없이 빨강
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -28,12 +38,14 @@ Future<void> main() async {
           config: const AudioServiceConfig(
             androidNotificationChannelId: 'local.radio.app.playback',
             androidNotificationChannelName: '라디오 재생',
+            androidNotificationIcon: 'drawable/ic_stat_radio', // 단색이어야 상태표시줄에 보인다
           ),
         )
       : RadioHandler(); // ponytail: Windows는 audio_service 미지원, 미디어 키/트레이는 추후
   Timer.periodic(const Duration(minutes: 1), (_) => clock.value = DateTime.now());
   handler.describe = describeChannel;
   clock.addListener(handler.refreshMediaItem); // 프로그램이 바뀌면 알림도 바뀐다
+  if (kDebugMode) AppLifecycleListener(onStateChange: (s) => log('app $s')); // 화면 꺼짐/앱 전환 추정용
   runApp(MaterialApp(
     title: 'JH 라디오',
     debugShowCheckedModeBanner: false,
@@ -50,19 +62,29 @@ Future<void> main() async {
   ));
 }
 
-// ---------- 편성표 캐시: 30분(정각/30분)마다 새로 받는다 ----------
+// ---------- 편성표 캐시: 30분(정각/30분)마다 새로 받는다. HTML 통째로 받는 CBS/TBS/BBS는 3시간 ----------
 
 final _sched = <String, (String, Future<List<Program>>)>{};
 final _lastGood = <String, List<Program>>{};
+final _failedAt = <String, DateTime>{};
 
 Future<List<Program>> scheduleOf(Channel c) {
   final n = DateTime.now();
-  final slot = '${n.year}${n.month}${n.day}-${n.hour}-${n.minute ~/ 30}';
+  final every = const {'cbs', 'tbs', 'bbs'}.contains(_station(c)) ? 180 : 30;
+  final slot = '${n.year}${n.month}${n.day}-${(n.hour * 60 + n.minute) ~/ every}';
   final hit = _sched[c.id];
-  if (hit != null && hit.$1 == slot) return hit.$2;
-  // 실패하면 마지막으로 받은 편성표를 계속 쓴다.
-  final f = fetchSchedule(c, n).then((l) => _lastGood[c.id] = l,
-      onError: (_) => _lastGood[c.id] ?? <Program>[]);
+  final failed = _failedAt[c.id];
+  final retryNow = failed != null && n.difference(failed) > const Duration(minutes: 2);
+  if (hit != null && hit.$1 == slot && !retryNow) return hit.$2;
+  _failedAt.remove(c.id); // 재시도는 한 번만: 받는 동안 다시 부르면 위의 캐시를 돌려준다
+  // 실패하면 마지막으로 받은 편성표를 계속 쓰고, 2분 뒤 다시 받는다.
+  final f = fetchSchedule(c, n).then((l) {
+    _failedAt.remove(c.id);
+    return _lastGood[c.id] = l;
+  }, onError: (_) {
+    _failedAt[c.id] = DateTime.now();
+    return _lastGood[c.id] ?? <Program>[];
+  });
   _sched[c.id] = (slot, f);
   return f;
 }
@@ -118,7 +140,7 @@ const _logos = {
   'cbs': 'https://www.cbs.co.kr/data/cbs/upload/save/company/cbs16901960123237.png',
 };
 
-/// 알림/잠금 화면: 제목=현재 프로그램, 다음 줄=다음 프로그램, 그림=프로그램 이미지 또는 로고.
+/// 알림/잠금 화면: 제목=현재 프로그램, 다음 줄=채널명 · 다음 프로그램, 그림=프로그램 이미지 또는 로고.
 Future<MediaItem> describeChannel(Channel c) async {
   final l = await scheduleOf(c);
   final now = DateTime.now();
@@ -127,7 +149,7 @@ Future<MediaItem> describeChannel(Channel c) async {
   return MediaItem(
     id: c.id,
     title: p == null ? c.name : [p.title.trim(), if (p.host.isNotEmpty) 'DJ ${p.host}'].join(' · '),
-    artist: n == null ? c.name : '다음 ${_hm(n.start)} ${n.title.trim()}',
+    artist: n == null ? c.name : '${c.name} · 다음 ${_hm(n.start)} ${n.title.trim()}',
     album: c.name,
     artUri: art == null ? null : Uri.parse(art),
   );
@@ -139,8 +161,7 @@ List<Color> _colorsOf(Channel c) =>
 class StationArt extends StatelessWidget {
   final Channel channel;
   final double size;
-  final bool playing;
-  const StationArt({super.key, required this.channel, required this.size, this.playing = false});
+  const StationArt({super.key, required this.channel, required this.size});
 
   @override
   Widget build(BuildContext context) => NowProgram(
@@ -162,12 +183,6 @@ class StationArt extends StatelessWidget {
                             fit: p?.image == null ? BoxFit.contain : BoxFit.cover,
                             errorBuilder: (_, _, _) => _colorTile()),
                       ),
-                if (playing)
-                  Container(
-                    color: Colors.black54,
-                    alignment: Alignment.center,
-                    child: Equalizer(size: size * 0.4),
-                  ),
               ]),
             ),
           );
@@ -194,55 +209,12 @@ class StationArt extends StatelessWidget {
             Text(sub,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: size * 0.13, color: Colors.white70)),
+                style: TextStyle(fontSize: size * 0.13, color: _text2)),
           ]),
         ]),
       ),
     );
   }
-}
-
-/// 재생 중 표시용 막대 3개 애니메이션.
-class Equalizer extends StatefulWidget {
-  final double size;
-  final Color color;
-  const Equalizer({super.key, required this.size, this.color = Colors.white});
-  @override
-  State<Equalizer> createState() => _EqualizerState();
-}
-
-class _EqualizerState extends State<Equalizer> with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..repeat();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) => SizedBox(
-          width: widget.size,
-          height: widget.size,
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              for (var i = 0; i < 3; i++)
-                Container(
-                  width: widget.size / 5,
-                  height: widget.size *
-                      (0.3 + 0.7 * (0.5 + 0.5 * math.sin((_c.value + i * 0.33) * 2 * math.pi))),
-                  decoration: BoxDecoration(
-                      color: widget.color, borderRadius: BorderRadius.circular(2)),
-                ),
-            ],
-          ),
-        ),
-      );
 }
 
 // ---------- 채널 목록 ----------
@@ -255,128 +227,117 @@ class ChannelListPage extends StatefulWidget {
 
 class _ChannelListPageState extends State<ChannelListPage> {
   final _fav = Favorites();
-  final _order = ChannelOrder();
-  List<Channel> _all = [];
+  final _recent = RecentPlays();
+  List<Channel> _base = []; // channels.json 순서
+  List<Channel> _all = []; // 화면 순서: 즐겨찾기 먼저, 각 그룹은 최근 재생 순
   Set<String> _favs = {};
-  bool _onlyFavs = false;
+  List<String> _played = [];
 
   @override
   void initState() {
     super.initState();
     () async {
-      final all = await loadChannels();
-      final order = await _order.load();
-      final favs = await _fav.load();
-      setState(() {
-        _all = applyOrder(all, order, (c) => c.id);
-        _favs = favs;
-      });
-      _syncFavorites();
+      _base = await loadChannels();
+      _favs = await _fav.load();
+      _played = await _recent.load();
+      _resort();
     }();
   }
 
-  /// 앞/뒤 넘기기용: 즐겨찾기를 화면 순서대로 handler에 넘긴다.
-  void _syncFavorites() {
-    handler.favorites = _all.where((c) => _favs.contains(c.id)).toList();
+  void _resort() {
+    setState(() => _all = sortChannels(_base, _favs, _played, (c) => c.id));
+    _syncChannels();
+  }
+
+  /// 목록에서 눌러 재생한 채널만 위로 (앞/뒤 넘기기는 순서를 바꾸지 않는다).
+  Future<void> _play(Channel c) async {
+    handler.playChannel(c);
+    _played = [c.id, ..._played.where((id) => id != c.id)];
+    _resort();
+    await _recent.save(_played);
+  }
+
+  /// 앞/뒤 넘기기용: 전체 채널을 화면 순서대로 handler에 넘긴다.
+  void _syncChannels() {
+    handler.channels = _all;
     handler.playbackState.add(handler.playbackState.value); // 넘기기 버튼 활성 상태 갱신
   }
 
-  List<Channel> get _visible =>
-      _onlyFavs ? _all.where((c) => _favs.contains(c.id)).toList() : _all;
-
   Future<void> _toggleFav(String id) async {
     await _fav.toggle(id);
-    final s = await _fav.load();
-    setState(() => _favs = s);
-    _syncFavorites();
-  }
-
-  void _reorder(int oldIndex, int newIndex) {
-    final ids = moveVisible([for (final c in _all) c.id],
-        [for (final c in _visible) c.id], oldIndex, newIndex);
-    final byId = {for (final c in _all) c.id: c};
-    setState(() => _all = [for (final id in ids) byId[id]!]);
-    _order.save(ids);
-    _syncFavorites();
+    _favs = await _fav.load();
+    _resort();
   }
 
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          title: const Row(children: [
-            Icon(Icons.radio, color: _accent),
-            SizedBox(width: 8),
-            Text('JH 라디오', style: TextStyle(fontWeight: FontWeight.w800)),
-          ]),
-          bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(48),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-              child: Row(children: [
-                _chip('전체', !_onlyFavs, () => setState(() => _onlyFavs = false)),
-                const SizedBox(width: 8),
-                _chip('즐겨찾기', _onlyFavs, () => setState(() => _onlyFavs = true)),
-              ]),
-            ),
+          // 디버그 빌드: 제목 길게 누르면 진단 로그
+          title: GestureDetector(
+            onLongPress: kDebugMode
+                ? () => Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => const LogPage()))
+                : null,
+            child: const Row(children: [
+              Icon(Icons.radio, color: _accent),
+              SizedBox(width: 8),
+              Text('JH 라디오', style: TextStyle(fontWeight: FontWeight.w800)),
+            ]),
           ),
         ),
         body: StreamBuilder<PlaybackState>(
           stream: handler.playbackState,
           builder: (context, snap) {
             final playing = snap.data?.playing ?? false;
-            final list = _visible;
-            if (list.isEmpty) {
-              return Center(
-                  child: Text(_all.isEmpty ? '로딩...' : '별표를 눌러 즐겨찾기를 추가하세요',
-                      style: const TextStyle(color: Colors.white54)));
+            if (_all.isEmpty) {
+              return const Center(
+                  child: Text('로딩...', style: TextStyle(color: _text4)));
             }
-            return ReorderableListView.builder(
-              buildDefaultDragHandles: false,
+            return ListView.builder(
               padding: const EdgeInsets.only(bottom: 8),
-              itemCount: list.length,
-              onReorderItem: _reorder,
-              itemBuilder: (context, i) => _tile(list[i], i, playing),
+              itemCount: _all.length,
+              itemBuilder: (context, i) => _tile(_all[i], playing),
             );
           },
         ),
         bottomNavigationBar: const MiniPlayer(),
       );
 
-  Widget _chip(String label, bool selected, VoidCallback onTap) => ChoiceChip(
-        label: Text(label),
-        selected: selected,
-        showCheckmark: false,
-        onSelected: (_) => onTap(),
-        selectedColor: Colors.white,
-        labelStyle: TextStyle(
-            color: selected ? Colors.black : Colors.white, fontWeight: FontWeight.w600),
-        backgroundColor: Colors.white10,
-        side: BorderSide.none,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      );
-
-  Widget _tile(Channel c, int i, bool playing) {
+  Widget _tile(Channel c, bool playing) {
     final isCurrent = c == handler.current;
     final fav = _favs.contains(c.id);
     return Material(
       key: ValueKey(c.id),
-      color: isCurrent ? Colors.white.withValues(alpha: 0.06) : _bg,
+      color: isCurrent ? const Color(0xFF10213B) : _bg,
       child: InkWell(
-        onTap: () => isCurrent ? showPlayer(context) : handler.playChannel(c),
+        onTap: () => isCurrent ? showPlayer(context) : _play(c),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(children: [
-            StationArt(channel: c, size: 52, playing: isCurrent && playing),
+            StationArt(channel: c, size: 52),
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(c.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: isCurrent ? _accent : Colors.white)),
+                Row(children: [
+                  Flexible(
+                    child: Text(c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            // 재생 중인 채널만 또렷하게, 나머지는 살짝 흐리게
+                            color: isCurrent && playing
+                                ? Colors.white
+                                : isCurrent
+                                    ? Colors.white60
+                                    : _text3)),
+                  ),
+                  if (isCurrent && playing) ...[
+                    const SizedBox(width: 8),
+                    _onAirBadge(small: true),
+                  ],
+                ]),
                 const SizedBox(height: 2),
                 NowProgram(
                   channel: c,
@@ -386,7 +347,7 @@ class _ChannelListPageState extends State<ChannelListPage> {
                         Text(p?.title ?? ' ',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                            style: const TextStyle(color: _text2, fontSize: 13)),
                         if (p != null)
                           Text(
                               [
@@ -395,34 +356,27 @@ class _ChannelListPageState extends State<ChannelListPage> {
                               ].join(' · '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white38, fontSize: 12)),
+                              style: const TextStyle(color: _text4, fontSize: 12)),
                         if (isCurrent && next != null)
                           Text('다음 · ${_progLine(next)}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white24, fontSize: 12)),
+                              style: const TextStyle(color: _text5, fontSize: 12)),
                       ]),
                 ),
               ]),
             ),
             IconButton(
               icon: Icon(fav ? Icons.star_rounded : Icons.star_outline_rounded,
-                  color: fav ? Colors.amber : Colors.white38),
+                  color: fav ? const Color(0xFFFCD34D) : _text4),
               onPressed: () => _toggleFav(c.id),
             ),
             if (hasSchedule(c))
               IconButton(
-                icon: const Icon(Icons.calendar_month_outlined, color: Colors.white54),
+                icon: const Icon(Icons.calendar_month_outlined, color: _text4),
                 tooltip: '편성표',
                 onPressed: () => openSchedule(context, c),
               ),
-            ReorderableDragStartListener(
-              index: i,
-              child: const Padding(
-                padding: EdgeInsets.all(8),
-                child: Icon(Icons.drag_handle, color: Colors.white38),
-              ),
-            ),
           ]),
         ),
       ),
@@ -432,11 +386,8 @@ class _ChannelListPageState extends State<ChannelListPage> {
 
 // ---------- 하단 미니 플레이어 ----------
 
-String _status(Channel c, bool playing) => handler.error != null
-    ? '불러올 수 없음: ${handler.error}'
-    : playing
-        ? c.name
-        : '${c.name} · 연결 중/일시정지';
+String _status(Channel c) =>
+    handler.error != null ? '불러올 수 없음: ${handler.error}' : c.name;
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
@@ -449,7 +400,7 @@ class MiniPlayer extends StatelessWidget {
           if (c == null) return const SizedBox.shrink();
           final playing = snap.data?.playing ?? false;
           return Material(
-            color: const Color(0xFF212121),
+            color: const Color(0xFF0F1C33),
             child: SafeArea(
               top: false,
               child: InkWell(
@@ -461,7 +412,7 @@ class MiniPlayer extends StatelessWidget {
                       value: p == null ? 0 : _progress(p, clock.value),
                       minHeight: 2,
                       color: _accent,
-                      backgroundColor: Colors.white12,
+                      backgroundColor: _track,
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
@@ -473,13 +424,15 @@ class MiniPlayer extends StatelessWidget {
                             Text(p?.title ?? c.name,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontWeight: FontWeight.w600)),
-                            Text(_status(c, playing),
+                                style: TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: playing ? Colors.white : Colors.white60)),
+                            Text(_status(c),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                     fontSize: 12,
-                                    color: handler.error != null ? _accent : Colors.white60)),
+                                    color: handler.error != null ? _onAirRed : playing ? _text3 : _text5)),
                           ]),
                         ),
                         if (Platform.isAndroid)
@@ -506,13 +459,13 @@ class MiniPlayer extends StatelessWidget {
       );
 }
 
-/// 즐겨찾기 사이 앞(-1)/뒤(+1) 넘기기. 즐겨찾기가 없으면 비활성.
+/// 전체 채널 사이 앞(-1)/뒤(+1) 넘기기.
 Widget _skipButton(int d, double size) => IconButton(
       iconSize: size,
       visualDensity: VisualDensity.compact,
-      tooltip: d > 0 ? '다음 즐겨찾기' : '이전 즐겨찾기',
+      tooltip: d > 0 ? '다음 채널' : '이전 채널',
       icon: Icon(d > 0 ? Icons.skip_next_rounded : Icons.skip_previous_rounded),
-      onPressed: handler.favorites.isEmpty
+      onPressed: handler.channels.isEmpty
           ? null
           : (d > 0 ? handler.skipToNext : handler.skipToPrevious),
     );
@@ -537,13 +490,15 @@ void showPlayer(BuildContext context) => showModalBottomSheet(
       builder: (_) => const PlayerSheet(),
     );
 
-Widget _onAirBadge() => Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(color: _accent, borderRadius: BorderRadius.circular(4)),
-      child: const Row(mainAxisSize: MainAxisSize.min, children: [
-        Icon(Icons.circle, size: 8, color: Colors.white),
-        SizedBox(width: 6),
-        Text('ON AIR', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800)),
+Widget _onAirBadge({bool small = false}) => Container(
+      padding: EdgeInsets.symmetric(horizontal: small ? 6 : 10, vertical: small ? 2 : 4),
+      decoration: BoxDecoration(color: _onAirRed, borderRadius: BorderRadius.circular(4)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.circle, size: small ? 6 : 8, color: Colors.white),
+        SizedBox(width: small ? 4 : 6),
+        Text('ON AIR',
+            style: TextStyle(
+                fontSize: small ? 10 : 12, fontWeight: FontWeight.w800, color: Colors.white)),
       ]),
     );
 
@@ -585,7 +540,7 @@ class PlayerSheet extends StatelessWidget {
                   decoration: BoxDecoration(boxShadow: [
                     BoxShadow(color: colors[0].withValues(alpha: 0.5), blurRadius: 40)
                   ]),
-                  child: StationArt(channel: c, size: art, playing: playing),
+                  child: StationArt(channel: c, size: art),
                 ),
                 const SizedBox(height: 32),
                 Padding(
@@ -597,10 +552,10 @@ class PlayerSheet extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 6),
-                    Text(_status(c, playing),
+                    Text(_status(c),
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                            color: handler.error != null ? _accent : Colors.white60)),
+                            color: handler.error != null ? _onAirRed : _text3)),
                     const SizedBox(height: 24),
                     if (p != null) ...[
                       ClipRRect(
@@ -609,16 +564,16 @@ class PlayerSheet extends StatelessWidget {
                           value: _progress(p, clock.value),
                           minHeight: 4,
                           color: Colors.white,
-                          backgroundColor: Colors.white24,
+                          backgroundColor: _text5,
                         ),
                       ),
                       const SizedBox(height: 6),
                       Row(children: [
                         Text(_hm(p.start),
-                            style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                            style: const TextStyle(color: _text3, fontSize: 12)),
                         const Spacer(),
                         Text(_hm(p.end),
-                            style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                            style: const TextStyle(color: _text3, fontSize: 12)),
                       ]),
                     ],
                     if (next != null) ...[
@@ -627,7 +582,7 @@ class PlayerSheet extends StatelessWidget {
                           textAlign: TextAlign.center,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(color: Colors.white30, fontSize: 13)),
+                          style: const TextStyle(color: _text5, fontSize: 13)),
                     ],
                   ]),
                 ),
@@ -665,7 +620,7 @@ class PlayerSheet extends StatelessWidget {
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white,
-                        side: const BorderSide(color: Colors.white38),
+                        side: const BorderSide(color: _text4),
                         shape: const StadiumBorder()),
                     onPressed: () => identifySong(context),
                     icon: const Icon(Icons.music_note_rounded),
@@ -702,15 +657,15 @@ class _SchedulePageState extends State<SchedulePage> {
           SizedBox(
             width: 56,
             child: Text(_hm(p.start),
-                style: TextStyle(color: past ? Colors.white24 : Colors.white70)),
+                style: TextStyle(color: past ? _text5 : _text2)),
           ),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(p.title,
-                  style: TextStyle(fontSize: 15, color: past ? Colors.white30 : Colors.white)),
+                  style: TextStyle(fontSize: 15, color: past ? _text5 : Colors.white)),
               if (p.host.isNotEmpty)
                 Text('DJ ${p.host}',
-                    style: TextStyle(fontSize: 12, color: past ? Colors.white24 : Colors.white54)),
+                    style: TextStyle(fontSize: 12, color: past ? _text5 : _text4)),
             ]),
           ),
         ]),
@@ -792,15 +747,14 @@ class _OnAirCard extends StatelessWidget {
                 _onAirBadge(),
                 const SizedBox(width: 8),
                 Text('${_hm(program.start)} – ${_hm(program.end)}',
-                    style: const TextStyle(color: Colors.white70)),
+                    style: const TextStyle(color: _text2)),
                 const Spacer(),
-                if (listening) const Equalizer(size: 18, color: _accent),
               ]),
               const SizedBox(height: 10),
               Text(program.title,
                   style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
               if (program.host.isNotEmpty)
-                Text('DJ ${program.host}', style: const TextStyle(color: Colors.white70)),
+                Text('DJ ${program.host}', style: const TextStyle(color: _text2)),
               const SizedBox(height: 12),
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
@@ -808,12 +762,12 @@ class _OnAirCard extends StatelessWidget {
                   value: _progress(program, now),
                   minHeight: 4,
                   color: Colors.white,
-                  backgroundColor: Colors.white24,
+                  backgroundColor: _text5,
                 ),
               ),
               const SizedBox(height: 4),
               Text('${program.end.difference(now).inMinutes}분 남음',
-                  style: const TextStyle(color: Colors.white60, fontSize: 12)),
+                  style: const TextStyle(color: _text3, fontSize: 12)),
               if (!listening) ...[
                 const SizedBox(height: 8),
                 FilledButton.icon(
@@ -828,4 +782,29 @@ class _OnAirCard extends StatelessWidget {
           );
         },
       );
+}
+
+// ---------- 진단 로그 (디버그 빌드 전용) ----------
+
+class LogPage extends StatelessWidget {
+  const LogPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final text = logFile.existsSync() ? logFile.readAsStringSync() : '';
+    final lines = text.split('\n').reversed.take(500).join('\n'); // 최근 것이 위
+    return Scaffold(
+      appBar: AppBar(title: const Text('진단 로그'), actions: [
+        IconButton(
+          icon: const Icon(Icons.copy_rounded),
+          tooltip: '복사 (최근 500줄)', // 전체(최대 4MB)는 Android 클립보드 한도(~1MB)를 넘는다
+          onPressed: () => Clipboard.setData(ClipboardData(text: lines)),
+        ),
+      ]),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(12),
+        child: SelectableText(lines, style: const TextStyle(fontSize: 11, fontFamily: 'monospace')),
+      ),
+    );
+  }
 }
