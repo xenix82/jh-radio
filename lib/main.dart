@@ -13,6 +13,7 @@ import 'channel.dart';
 import 'favorites.dart';
 import 'log.dart';
 import 'schedule.dart';
+import 'update.dart';
 
 late final RadioHandler handler;
 
@@ -242,7 +243,36 @@ class _ChannelListPageState extends State<ChannelListPage> {
       _played = await _recent.load();
       _resort();
     }();
+    _offerUpdate();
   }
+
+  /// 실행할 때 한 번: GitHub에 새 버전이 있으면 목록 위에 한 줄 (이 화면에만).
+  (String, String)? _update; // (버전, 받을 주소)
+  Future<void> _offerUpdate() async {
+    final u = await checkUpdate();
+    if (u != null && mounted) setState(() => _update = u);
+  }
+
+  Widget _updateBar((String, String) u) => Material(
+        color: const Color(0xFF0F1C33),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+          child: Row(children: [
+            const Icon(Icons.system_update_rounded, color: _accent),
+            const SizedBox(width: 12),
+            Expanded(child: Text('새 버전 ${u.$1}이 있습니다')),
+            TextButton(
+                onPressed: () => setState(() => _update = null), child: const Text('나중에')),
+            TextButton(
+              onPressed: () {
+                setState(() => _update = null);
+                openUrl(u.$2);
+              },
+              child: const Text('받기'),
+            ),
+          ]),
+        ),
+      );
 
   void _resort() {
     setState(() => _all = sortChannels(_base, _favs, _played, (c) => c.id));
@@ -285,21 +315,26 @@ class _ChannelListPageState extends State<ChannelListPage> {
             ]),
           ),
         ),
-        body: StreamBuilder<PlaybackState>(
-          stream: handler.playbackState,
-          builder: (context, snap) {
-            final playing = snap.data?.playing ?? false;
-            if (_all.isEmpty) {
-              return const Center(
-                  child: Text('로딩...', style: TextStyle(color: _text4)));
-            }
-            return ListView.builder(
-              padding: const EdgeInsets.only(bottom: 8),
-              itemCount: _all.length,
-              itemBuilder: (context, i) => _tile(_all[i], playing),
-            );
-          },
-        ),
+        body: Column(children: [
+          if (_update case final u?) _updateBar(u),
+          Expanded(
+            child: StreamBuilder<PlaybackState>(
+              stream: handler.playbackState,
+              builder: (context, snap) {
+                final playing = snap.data?.playing ?? false;
+                if (_all.isEmpty) {
+                  return const Center(
+                      child: Text('로딩...', style: TextStyle(color: _text4)));
+                }
+                return ListView.builder(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  itemCount: _all.length,
+                  itemBuilder: (context, i) => _tile(_all[i], playing),
+                );
+              },
+            ),
+          ),
+        ]),
         bottomNavigationBar: const MiniPlayer(),
       );
 

@@ -30,6 +30,14 @@ class MainActivity : AudioServiceActivity() {
                 when (call.method) {
                     "identify" -> result.success(identify())
                     "lock" -> { Locks.set(applicationContext, call.arguments as Boolean); result.success(null) }
+                    "open" -> { // 새 버전 받기: 브라우저로 연다. 열 앱이 없으면 false
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(call.arguments as String)))
+                            result.success(true)
+                        } catch (e: ActivityNotFoundException) {
+                            result.success(false)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
