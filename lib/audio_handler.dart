@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, exit;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart' show MethodChannel;
@@ -47,6 +47,16 @@ class RadioHandler extends BaseAudioHandler {
     }
     player.stream.buffering.listen((_) => resetIfSounding());
     player.stream.playing.listen((_) => resetIfSounding());
+    // 버퍼링이 40초 넘게 이어지면(에러/끝남 신호도 없이 멈춘 경우) 다시 연결
+    Timer? stuck;
+    player.stream.buffering.listen((b) {
+      stuck?.cancel();
+      if (!b || !_want) return;
+      final g = _openGen;
+      stuck = Timer(const Duration(seconds: 40), () {
+        if (g == _openGen && _want && player.state.buffering) _retry('buffering 40s');
+      });
+    });
   }
 
   /// 열고 5초 안의 오류/끝남은 대개 이전 스트림 것: 10초 뒤에도 같은 열기인데 소리가 안 나오면 재연결.
@@ -104,8 +114,12 @@ class RadioHandler extends BaseAudioHandler {
     }
   }
 
+  AudioProcessingState? _lastState;
+
   void _publish() {
-    final playing = player.state.playing;
+    // 듣는 중(_want)엔 채널을 바꾸는 사이 플레이어가 잠깐 playing=false여도 "재생 중"으로 알린다:
+    // 아니면 audio_service가 백그라운드 재생 서비스를 내려, 화면 꺼진 채 앱 네트워크가 막힐 수 있다.
+    final playing = _want || player.state.playing;
     final state = error != null
         ? AudioProcessingState.error
         : current == null
@@ -113,6 +127,8 @@ class RadioHandler extends BaseAudioHandler {
             : player.state.buffering
                 ? AudioProcessingState.buffering
                 : AudioProcessingState.ready;
+    if (state != _lastState) log('state $state playing=$playing want=$_want');
+    _lastState = state;
     playbackState.add(PlaybackState(
       controls: [
         MediaControl.skipToPrevious,
@@ -137,7 +153,48 @@ class RadioHandler extends BaseAudioHandler {
 
   Future<void> _skip(int d) async {
     final c = neighbor(channels, current, d);
-    if (c != null) await playChannel(c);
+    log('skip $d → ${c?.id}');
+    if (c == null) return;
+    await playChannel(c);
+    _announce(c);
+  }
+
+  /// 이어폰/헤드폰이 빠지거나 블루투스가 끊겨 소리가 스피커로 넘어가려 할 때:
+  /// 듣는 중이었다면 재생을 끝내고(알림 포함) 앱을 종료한다.
+  Future<void> onBecomingNoisy() async {
+    if (!_want) return;
+    log('becoming noisy → stop + exit');
+    await stop();
+    await Future<void>.delayed(const Duration(milliseconds: 300)); // 서비스/알림 정리 여유
+    exit(0);
+  }
+
+  /// 음성 안내를 쓸지 (목록 화면의 스위치).
+  bool announce = true;
+  int _annId = 0;
+
+  /// 화면(LCD)이 꺼진 채 넘기면 채널명/프로그램명을 읽어 준다 (Android). 켜져 있으면 글자로 보이니 읽지 않는다.
+  /// 읽는 동안 라디오 소리는 낮춘다. 빠르게 여러 번 넘기면 마지막 것만.
+  Future<void> _announce(Channel c) async {
+    if (!announce || !Platform.isAndroid) return;
+    final id = ++_annId;
+    try {
+      if (await songChannel.invokeMethod<bool>('interactive') != false) return; // 켜져 있거나 모름
+      var title = c.name;
+      try {
+        title = (await describe?.call(c).timeout(const Duration(seconds: 2)))?.title ?? c.name;
+      } catch (_) {} // 편성표를 못 받으면 채널명만
+      if (id != _annId || current != c) return;
+      await player.setVolume(25);
+      final ok = await songChannel
+          .invokeMethod<bool>('speak', announceText(c.name, title))
+          .timeout(const Duration(seconds: 12), onTimeout: () => false);
+      if (ok != true) log('announce 끝까지 못 읽음 (다른 안내로 끊김 또는 음성 엔진 문제)');
+    } catch (e) {
+      log('announce 실패: $e');
+    } finally {
+      if (id == _annId) await player.setVolume(100); // 더 새 안내가 있으면 그쪽이 복구
+    }
   }
 
   /// 알림/잠금 화면에 보일 정보(프로그램명, 다음 프로그램, 이미지). main이 편성표로 채운다.
@@ -222,6 +279,10 @@ class RadioHandler extends BaseAudioHandler {
     await super.stop();
   }
 }
+
+/// 읽을 문장: "KBS 쿨FM. 폴킴의 가요광장" (DJ는 읽지 않는다). 프로그램 정보가 없으면 채널명만.
+String announceText(String channel, String title) =>
+    title == channel ? channel : '$channel. $title';
 
 /// 목록에서 current의 앞(-1)/뒤(+1), 끝에서는 반대쪽으로 돈다.
 /// current가 목록에 없으면 뒤=첫 번째, 앞=마지막. 빈 목록이면 null.

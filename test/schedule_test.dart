@@ -93,4 +93,25 @@ void main() {
     expect(l[0].end, DateTime(2026, 12, 8, 1));
     expect(l[1].end, DateTime(2026, 12, 8, 4));
   });
+
+  test('홈페이지: 있으면 https로, 없거나 이상하면 null, 30분 합치기에서도 유지', () {
+    const body = '[{"Title":"A","BroadDate":"2026-12-07","StartTime":"0900","EndTime":"1000","HomepageURL":"http://program.imbc.com/x","BroadcastID":"123"},'
+        '{"Title":"B","BroadDate":"2026-12-07","StartTime":"1000","EndTime":"1100","HomepageURL":""},'
+        '{"Title":"C","BroadDate":"2026-12-07","StartTime":"1100","EndTime":"1200"}]';
+    final l = parseMbc(body);
+    expect(l[0].home, 'https://program.imbc.com/x');
+    expect(l[0].homeMobile, "https://m.imbc.com/program/radio/123");
+    expect(l[1].home, isNull);
+    expect(l[2].home, isNull);
+    final m = mergeParts([l[0], Program('A', l[0].end, l[0].end.add(const Duration(hours: 1)), home: l[0].home)]);
+    expect(m.single.home, 'https://program.imbc.com/x');
+  });
+
+  test('mobileHome: KBS/SBS만 모바일 주소로', () {
+    expect(mobileHome('https://program.kbs.co.kr/1fm/radio/sangclassic'),
+        'https://program.kbs.co.kr/1fm/radio/sangclassic/mobile/index.html');
+    expect(mobileHome('https://programs.sbs.co.kr/radio/cinetown2l'),
+        'https://m.programs.sbs.co.kr/radio/cinetown2l');
+    expect(mobileHome('https://program.imbc.com/radio/hellom'), 'https://program.imbc.com/radio/hellom');
+  });
 }

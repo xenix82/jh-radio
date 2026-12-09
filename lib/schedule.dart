@@ -7,8 +7,25 @@ import 'channel.dart';
 class Program {
   final String title, host;
   final String? image; // 프로그램 공식 이미지 (https)
+  final String? home; // 프로그램 홈페이지 (https). 없으면 null
+  final String? homeMobile; // 모바일 전용 주소가 따로 있을 때
   final DateTime start, end;
-  const Program(this.title, this.start, this.end, {this.host = '', this.image});
+  const Program(this.title, this.start, this.end, {this.host = '', this.image, this.home, this.homeMobile});
+}
+
+/// 홈페이지 주소: http(s)만, 아니면 null.
+String? _home(Object? u) {
+  final s = (u as String?)?.trim() ?? '';
+  return RegExp(r'^https?://', caseSensitive: false).hasMatch(s)
+      ? s.replaceFirst(RegExp(r'^http:', caseSensitive: false), 'https:')
+      : null;
+}
+
+/// 모바일용 주소. KBS/SBS는 따로 있고, MBC는 반응형이라 그대로.
+String mobileHome(String u) {
+  final k = RegExp(r'^(https://program\.kbs\.co\.kr/[^?#]*?)/?$').firstMatch(u);
+  if (k != null) return '${k[1]}/mobile/index.html';
+  return u.replaceFirst('//programs.sbs.co.kr/', '//m.programs.sbs.co.kr/');
 }
 
 /// 빈 값은 null, http는 https로 (Android는 http 이미지를 막는다).
@@ -44,7 +61,7 @@ List<Program> mergeParts(List<Program> l) {
   for (final p in l) {
     final last = out.isEmpty ? null : out.last;
     if (last != null && last.title == p.title && last.end == p.start) {
-      out[out.length - 1] = Program(last.title, last.start, p.end, host: last.host, image: last.image);
+      out[out.length - 1] = Program(last.title, last.start, p.end, host: last.host, image: last.image, home: last.home, homeMobile: last.homeMobile);
     } else {
       out.add(p);
     }
@@ -68,9 +85,9 @@ DateTime _at(String date, int h, int m) {
 }
 
 /// 종료가 시작보다 앞서면 자정을 넘긴 것.
-Program _prog(String title, DateTime s, DateTime e, [String? host, Object? image]) =>
+Program _prog(String title, DateTime s, DateTime e, [String? host, Object? image, Object? home, String? homeMobile]) =>
     Program(title, s, e.isAfter(s) ? e : e.add(const Duration(days: 1)),
-        host: hostOf(title, host), image: _img(image));
+        host: hostOf(title, host), image: _img(image), home: _home(home), homeMobile: homeMobile);
 
 int _i(String s, int a, int b) => int.parse(s.substring(a, b));
 
@@ -86,6 +103,7 @@ List<Program> parseKbs(String body) => [
                 _i(x['service_end_time'], 2, 4)),
             x['program_actor'] as String?,
             x['image_w'],
+            x['homepage_url'],
           ),
     ];
 
@@ -98,6 +116,11 @@ List<Program> parseMbc(String body) => [
           _at(x['BroadDate'], _i(x['EndTime'], 0, 2), _i(x['EndTime'], 2, 4)),
           x['Players'] as String?,
           x['Photo'],
+          x['HomepageURL'],
+          // 모바일: m.imbc.com/program/radio/<방송ID>. 프로그램 홈페이지가 있을 때만.
+          _home(x['HomepageURL'])?.contains('//program.imbc.com/') == true && x['BroadcastID'] != null
+              ? 'https://m.imbc.com/program/radio/${x['BroadcastID']}'
+              : null,
         ),
     ];
 
@@ -110,6 +133,7 @@ List<Program> parseSbs(String body, String yyyymmdd) => [
           _at(yyyymmdd, _i(x['end_time'], 0, 2), _i(x['end_time'], 3, 5)),
           null,
           x['program_image'],
+          x['homepage_url'],
         ),
     ];
 

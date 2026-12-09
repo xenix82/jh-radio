@@ -21,6 +21,22 @@ class Favorites {
   }
 }
 
+/// 채널을 넘길 때 음성으로 채널명/프로그램명 안내 (화면이 꺼졌을 때). 기본 켬.
+class Announce {
+  static const _key = 'announce';
+
+  Future<bool> load() async {
+    try {
+      return (await SharedPreferences.getInstance()).getBool(_key) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<void> save(bool v) async =>
+      (await SharedPreferences.getInstance()).setBool(_key, v);
+}
+
 /// 목록에서 눌러 재생한 채널 id, 최근 것이 앞. 없거나 손상되면 빈 목록.
 class RecentPlays {
   static const _key = 'recent_plays';

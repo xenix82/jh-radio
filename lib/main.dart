@@ -1,9 +1,10 @@
+// ignore_for_file: experimental_member_use  (audio_session의 AudioDeviceType)
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
 import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:audio_session/audio_session.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -46,7 +47,28 @@ Future<void> main() async {
   Timer.periodic(const Duration(minutes: 1), (_) => clock.value = DateTime.now());
   handler.describe = describeChannel;
   clock.addListener(handler.refreshMediaItem); // 프로그램이 바뀌면 알림도 바뀐다
-  if (kDebugMode) AppLifecycleListener(onStateChange: (s) => log('app $s')); // 화면 꺼짐/앱 전환 추정용
+  // 이어폰/헤드폰 연결이 끊기면(유선 뽑힘, 블루투스 끊김) 소리가 스피커로 새지 않게 재생을 끝내고 앱 종료
+  if (Platform.isAndroid) {
+    AudioSession.instance.then((s) {
+      s.becomingNoisyEventStream.listen((_) => handler.onBecomingNoisy()); // 유선 등
+      // 블루투스는 위 신호가 안 오는 기기가 있어(실측) 연결된 출력 기기가 사라지는 것을 직접 본다.
+      // 통화용(SCO)은 통화가 끝날 때 사라지므로 제외.
+      s.devicesChangedEventStream.listen((e) {
+        const gone = {
+          AudioDeviceType.bluetoothA2dp,
+          AudioDeviceType.wiredHeadset,
+          AudioDeviceType.wiredHeadphones,
+          AudioDeviceType.usbAudio,
+        };
+        final d = e.devicesRemoved.where((d) => d.isOutput && gone.contains(d.type));
+        if (d.isNotEmpty) {
+          log('output removed: ${d.map((d) => d.type.name).join(',')}');
+          handler.onBecomingNoisy();
+        }
+      });
+    });
+  }
+  AppLifecycleListener(onStateChange: (s) => log('app $s')); // 화면 꺼짐/앱 전환 추정용
   runApp(MaterialApp(
     title: 'JH 라디오',
     debugShowCheckedModeBanner: false,
@@ -141,16 +163,16 @@ const _logos = {
   'cbs': 'https://www.cbs.co.kr/data/cbs/upload/save/company/cbs16901960123237.png',
 };
 
-/// 알림/잠금 화면: 제목=현재 프로그램, 다음 줄=채널명 · 다음 프로그램, 그림=프로그램 이미지 또는 로고.
+/// 알림/잠금 화면: 제목=현재 프로그램, 다음 줄=채널명, 그림=프로그램 이미지 또는 로고.
+/// (DJ와 다음 프로그램은 앱 화면에서만. 음성 안내도 이 제목과 채널명만 읽는다.)
 Future<MediaItem> describeChannel(Channel c) async {
   final l = await scheduleOf(c);
-  final now = DateTime.now();
-  final p = currentProgram(l, now), n = nextProgram(l, now);
+  final p = currentProgram(l, DateTime.now());
   final art = p?.image ?? _logos[_station(c)];
   return MediaItem(
     id: c.id,
-    title: p == null ? c.name : [p.title.trim(), if (p.host.isNotEmpty) 'DJ ${p.host}'].join(' · '),
-    artist: n == null ? c.name : '${c.name} · 다음 ${_hm(n.start)} ${n.title.trim()}',
+    title: p == null ? c.name : p.title.trim(),
+    artist: p == null ? null : c.name,
     album: c.name,
     artUri: art == null ? null : Uri.parse(art),
   );
@@ -241,6 +263,7 @@ class _ChannelListPageState extends State<ChannelListPage> {
       _base = await loadChannels();
       _favs = await _fav.load();
       _played = await _recent.load();
+      handler.announce = await _announce.load();
       _resort();
     }();
     _offerUpdate();
@@ -299,21 +322,45 @@ class _ChannelListPageState extends State<ChannelListPage> {
     _resort();
   }
 
+  int _taps = 0;
+  DateTime _lastTap = DateTime(2000);
+  final _announce = Announce();
+
+  void _titleTap() {
+    final n = DateTime.now();
+    _taps = n.difference(_lastTap) < const Duration(seconds: 1) ? _taps + 1 : 1;
+    _lastTap = n;
+    if (_taps < 7) return;
+    _taps = 0;
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LogPage()));
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(
-          // 디버그 빌드: 제목 길게 누르면 진단 로그
+          // 숨은 기능: 제목을 연달아(탭 사이 1초 이내) 7번 탭하면 진단 로그
           title: GestureDetector(
-            onLongPress: kDebugMode
-                ? () => Navigator.of(context)
-                    .push(MaterialPageRoute(builder: (_) => const LogPage()))
-                : null,
+            onTap: _titleTap,
             child: const Row(children: [
               Icon(Icons.radio, color: _accent),
               SizedBox(width: 8),
               Text('JH 라디오', style: TextStyle(fontWeight: FontWeight.w800)),
             ]),
           ),
+          actions: [
+            if (Platform.isAndroid)
+              IconButton(
+                tooltip: handler.announce ? '음성 안내 끄기' : '음성 안내 켜기',
+                icon: Icon(handler.announce
+                    ? Icons.record_voice_over_rounded
+                    : Icons.voice_over_off_rounded),
+                color: handler.announce ? _accent : _text4,
+                onPressed: () {
+                  setState(() => handler.announce = !handler.announce);
+                  _announce.save(handler.announce);
+                },
+              ),
+          ],
         ),
         body: Column(children: [
           if (_update case final u?) _updateBar(u),
@@ -696,8 +743,7 @@ class _SchedulePageState extends State<SchedulePage> {
           ),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(p.title,
-                  style: TextStyle(fontSize: 15, color: past ? _text5 : Colors.white)),
+              _TitleLink(p, TextStyle(fontSize: 15, color: past ? _text5 : Colors.white)),
               if (p.host.isNotEmpty)
                 Text('DJ ${p.host}',
                     style: TextStyle(fontSize: 12, color: past ? _text5 : _text4)),
@@ -753,6 +799,30 @@ class _SchedulePageState extends State<SchedulePage> {
       );
 }
 
+/// 프로그램명. 홈페이지가 있으면 눌러서 열고 아이콘을 붙인다. 없으면 그냥 글자.
+class _TitleLink extends StatelessWidget {
+  final Program p;
+  final TextStyle style;
+  const _TitleLink(this.p, this.style);
+
+  @override
+  Widget build(BuildContext context) {
+    final home = p.home;
+    if (home == null) return Text(p.title, style: style);
+    return InkWell(
+      onTap: () => openUrl(Platform.isAndroid ? p.homeMobile ?? mobileHome(home) : home),
+      child: Text.rich(TextSpan(children: [
+        TextSpan(text: p.title, style: style),
+        WidgetSpan(
+            alignment: PlaceholderAlignment.middle,
+            child: Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: Icon(Icons.open_in_new, size: (style.fontSize ?? 15) - 2, color: _text3))),
+      ])),
+    );
+  }
+}
+
 class _OnAirCard extends StatelessWidget {
   final Program program;
   final Channel channel;
@@ -786,8 +856,7 @@ class _OnAirCard extends StatelessWidget {
                 const Spacer(),
               ]),
               const SizedBox(height: 10),
-              Text(program.title,
-                  style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+              _TitleLink(program, const TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
               if (program.host.isNotEmpty)
                 Text('DJ ${program.host}', style: const TextStyle(color: _text2)),
               const SizedBox(height: 12),
@@ -819,20 +888,23 @@ class _OnAirCard extends StatelessWidget {
       );
 }
 
-// ---------- 진단 로그 (디버그 빌드 전용) ----------
+// ---------- 진단 로그 (제목 7번 탭) ----------
 
 class LogPage extends StatelessWidget {
   const LogPage({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final text = logFile.existsSync() ? logFile.readAsStringSync() : '';
-    final lines = text.split('\n').reversed.take(500).join('\n'); // 최근 것이 위
+    // 순환된 이전 파일(.1)까지 이어서, 최근 2000줄 (최근 것이 위)
+    final old = File('${logFile.path}.1');
+    final text = (old.existsSync() ? old.readAsStringSync() : '') +
+        (logFile.existsSync() ? logFile.readAsStringSync() : '');
+    final lines = text.split('\n').reversed.take(2000).join('\n');
     return Scaffold(
       appBar: AppBar(title: const Text('진단 로그'), actions: [
         IconButton(
           icon: const Icon(Icons.copy_rounded),
-          tooltip: '복사 (최근 500줄)', // 전체(최대 4MB)는 Android 클립보드 한도(~1MB)를 넘는다
+          tooltip: '복사 (최근 2000줄)', // 전체(최대 4MB)는 Android 클립보드 한도(~1MB)를 넘는다
           onPressed: () => Clipboard.setData(ClipboardData(text: lines)),
         ),
       ]),

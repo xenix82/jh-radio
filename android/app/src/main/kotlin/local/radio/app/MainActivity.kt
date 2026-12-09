@@ -6,10 +6,16 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import java.util.Locale
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -30,6 +36,9 @@ class MainActivity : AudioServiceActivity() {
                 when (call.method) {
                     "identify" -> result.success(identify())
                     "lock" -> { Locks.set(applicationContext, call.arguments as Boolean); result.success(null) }
+                    "interactive" -> // 화면(LCD)이 켜져 있나
+                        result.success((applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
+                    "speak" -> Speaker.speak(applicationContext, call.arguments as String, result)
                     "open" -> { // 새 버전 받기: 브라우저로 연다. 열 앱이 없으면 false
                         try {
                             startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(call.arguments as String)))
@@ -87,5 +96,61 @@ object Locks {
             cpu?.let { if (it.isHeld) it.release() }
             wifi?.let { if (it.isHeld) it.release() }
         }
+    }
+}
+
+/** 채널 안내 음성(한국어 TTS). speak의 결과: 끝까지 읽으면 true, 끊기거나 실패하면 false. */
+object Speaker {
+    private val main = Handler(Looper.getMainLooper())
+    private var tts: TextToSpeech? = null
+    private var ready = false
+    private var waiting: Pair<String, MethodChannel.Result>? = null // 엔진이 깨어나기 전에 온 요청
+    private val pending = HashMap<String, MethodChannel.Result>()
+    private var n = 0
+
+    fun speak(ctx: Context, text: String, result: MethodChannel.Result) {
+        waiting?.second?.success(false)
+        waiting = null
+        if (ready) return say(text, result)
+        waiting = text to result
+        if (tts == null) tts = TextToSpeech(ctx) { status -> main.post { onInit(status == TextToSpeech.SUCCESS) } }
+    }
+
+    private fun onInit(ok: Boolean) {
+        val t = tts!!
+        val usable = ok && t.setLanguage(Locale.KOREAN) >= TextToSpeech.LANG_AVAILABLE
+        if (usable) {
+            t.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) = finish(id, true)
+                @Deprecated("required override")
+                override fun onError(id: String?) = finish(id, false)
+                override fun onStop(id: String?, interrupted: Boolean) = finish(id, false)
+            })
+            ready = true
+        } else {
+            t.shutdown()
+            tts = null // 다음 요청 때 다시 시도
+        }
+        val w = waiting
+        waiting = null
+        if (w != null) if (usable) say(w.first, w.second) else w.second.success(false)
+    }
+
+    private fun say(text: String, result: MethodChannel.Result) {
+        val id = "s${n++}"
+        pending[id] = result
+        // QUEUE_FLUSH: 앞의 안내는 끊고 마지막 것만 (빠르게 여러 번 넘길 때)
+        if (tts!!.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) finish(id, false)
+    }
+
+    private fun finish(id: String?, ok: Boolean) {
+        main.post { pending.remove(id)?.success(ok) }
     }
 }
