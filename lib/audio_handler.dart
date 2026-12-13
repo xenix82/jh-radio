@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' show Platform, exit;
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:media_kit/media_kit.dart';
 
@@ -134,7 +135,8 @@ class RadioHandler extends BaseAudioHandler {
         MediaControl.skipToPrevious,
         playing ? MediaControl.pause : MediaControl.play,
         MediaControl.skipToNext,
-        MediaControl.stop,
+        // 정지 대신 ✕: 눌러서 재생을 끝내고 앱까지 종료 (customAction 'quit')
+        MediaControl.custom(androidIcon: 'drawable/ic_quit', label: '종료', name: 'quit'),
       ],
       androidCompactActionIndices: const [0, 1, 2],
       processingState: state,
@@ -159,17 +161,46 @@ class RadioHandler extends BaseAudioHandler {
     _announce(c);
   }
 
-  /// 이어폰/헤드폰이 빠지거나 블루투스가 끊겨 소리가 스피커로 넘어가려 할 때:
-  /// 듣는 중이었다면 재생을 끝내고(알림 포함) 앱을 종료한다.
-  Future<void> onBecomingNoisy() async {
-    if (!_want) return;
-    log('becoming noisy → stop + exit');
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    if (name == 'quit') await quit();
+  }
+
+  /// 재생을 끝내고(알림 포함) 앱을 완전히 종료한다.
+  Future<void> quit() async {
     await stop();
     await Future<void>.delayed(const Duration(milliseconds: 300)); // 서비스/알림 정리 여유
     exit(0);
   }
 
-  /// 음성 안내를 쓸지 (목록 화면의 스위치).
+  /// 이어폰/블루투스가 끊기면 앱을 끝낼지 (설정).
+  bool exitOnUnplug = true;
+
+  /// 이어폰/헤드폰이 빠지거나 블루투스가 끊겨 소리가 스피커로 넘어가려 할 때:
+  /// 듣는 중이었다면 앱을 종료한다.
+  Future<void> onBecomingNoisy() async {
+    if (!_want || !exitOnUnplug) return;
+    log('becoming noisy → quit');
+    await quit();
+  }
+
+  /// 슬립 타이머: 정해 둔 시간이 되면 재생을 멈추고 앱 종료. null이면 꺼짐.
+  final sleepAt = ValueNotifier<DateTime?>(null);
+  Timer? _sleep;
+
+  void setSleep(Duration? d) {
+    _sleep?.cancel();
+    sleepAt.value = d == null ? null : DateTime.now().add(d);
+    if (d == null) return;
+    _sleep = Timer(d, () async {
+      sleepAt.value = null;
+      if (!_want) return; // 이미 멈췄으면 앱을 끌 이유가 없다
+      log('sleep timer → quit');
+      await quit();
+    });
+  }
+
+  /// 음성 안내를 쓸지 (설정).
   bool announce = true;
   int _annId = 0;
 

@@ -21,31 +21,37 @@ class Favorites {
   }
 }
 
-/// 채널을 넘길 때 음성으로 채널명/프로그램명 안내 (화면이 꺼졌을 때). 기본 켬.
-class Announce {
-  static const _key = 'announce';
+/// 켜고 끄는 설정 하나. 읽기/쓰기가 깨져도 기본값으로.
+class BoolPref {
+  final String key;
+  final bool def;
+  const BoolPref(this.key, this.def);
 
   Future<bool> load() async {
     try {
-      return (await SharedPreferences.getInstance()).getBool(_key) ?? true;
+      return (await SharedPreferences.getInstance()).getBool(key) ?? def;
     } catch (_) {
-      return true;
+      return def;
     }
   }
 
   Future<void> save(bool v) async =>
-      (await SharedPreferences.getInstance()).setBool(_key, v);
+      (await SharedPreferences.getInstance()).setBool(key, v);
 }
 
-/// 목록에서 눌러 재생한 채널 id, 최근 것이 앞. 없거나 손상되면 빈 목록.
-class RecentPlays {
-  static const _key = 'recent_plays';
+/// 화면 음성 안내 (화면이 꺼진 채 채널을 넘길 때). 기본 켬.
+const announcePref = BoolPref('announce', true);
+
+/// 이어폰/블루투스 연결이 끊기면 재생을 멈추고 앱 종료. 기본 켬.
+const exitOnUnplugPref = BoolPref('exit_on_unplug', true);
+
+/// 내가 정한 채널 순서 (id 목록). 없거나 손상되면 빈 목록 = channels.json 순서.
+class ChannelOrder {
+  static const _key = 'channel_order';
 
   Future<List<String>> load() async {
     try {
-      final p = await SharedPreferences.getInstance();
-      await p.remove('channel_order'); // 예전 드래그 순서 (더 이상 안 씀)
-      return p.getStringList(_key) ?? [];
+      return (await SharedPreferences.getInstance()).getStringList(_key) ?? [];
     } catch (_) {
       return [];
     }
@@ -55,12 +61,12 @@ class RecentPlays {
       (await SharedPreferences.getInstance()).setStringList(_key, ids);
 }
 
-/// 즐겨찾기 먼저, 각 그룹 안은 최근 재생 순. 재생한 적 없는 채널은 원래 순서로 그룹 끝에.
+/// 즐겨찾기 먼저, 각 그룹 안은 내가 정한 순서. 순서에 없는 채널(새 채널)은 원래 순서로 그룹 끝에.
 List<T> sortChannels<T>(
-    List<T> all, Set<String> favs, List<String> recent, String Function(T) id) {
+    List<T> all, Set<String> favs, List<String> order, String Function(T) id) {
   int rank(T c) {
-    final r = recent.indexOf(id(c));
-    return r >= 0 ? r : recent.length + all.indexOf(c);
+    final r = order.indexOf(id(c));
+    return r >= 0 ? r : order.length + all.indexOf(c);
   }
 
   int group(T c) => favs.contains(id(c)) ? 0 : 1;

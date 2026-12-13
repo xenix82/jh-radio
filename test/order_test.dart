@@ -4,7 +4,7 @@ import 'package:app/favorites.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('sortChannels: 즐겨찾기 먼저, 그룹마다 최근 재생 순, 안 들은 건 원래 순서로 끝에', () {
+  test('sortChannels: 즐겨찾기 먼저, 그룹마다 저장된 순서, 순서에 없는 건 원래 순서로 끝에', () {
     final all = ['a', 'b', 'c', 'd', 'e'];
     expect(sortChannels(all, {'b', 'd'}, ['e', 'd', 'a'], (s) => s), ['d', 'b', 'e', 'a', 'c']);
     expect(sortChannels(all, {}, [], (s) => s), all);

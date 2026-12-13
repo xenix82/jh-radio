@@ -5,11 +5,13 @@ import 'dart:math' as math;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, SystemUiOverlayStyle;
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'audio_handler.dart';
+import 'banner.dart';
 import 'channel.dart';
 import 'favorites.dart';
 import 'log.dart';
@@ -70,7 +72,7 @@ Future<void> main() async {
   }
   AppLifecycleListener(onStateChange: (s) => log('app $s')); // 화면 꺼짐/앱 전환 추정용
   runApp(MaterialApp(
-    title: 'JH 라디오',
+    title: '달빛 라디오',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       // Windows 기본(Segoe UI)은 한글이 없어 섞여 보인다 → 맑은 고딕. Android는 시스템 기본.
@@ -250,11 +252,11 @@ class ChannelListPage extends StatefulWidget {
 
 class _ChannelListPageState extends State<ChannelListPage> {
   final _fav = Favorites();
-  final _recent = RecentPlays();
+  final _order = ChannelOrder();
   List<Channel> _base = []; // channels.json 순서
-  List<Channel> _all = []; // 화면 순서: 즐겨찾기 먼저, 각 그룹은 최근 재생 순
+  List<Channel> _all = []; // 화면 순서: 즐겨찾기 먼저, 각 그룹은 내가 정한 순서
   Set<String> _favs = {};
-  List<String> _played = [];
+  List<String> _saved = []; // 내가 정한 순서 (id)
 
   @override
   void initState() {
@@ -262,8 +264,9 @@ class _ChannelListPageState extends State<ChannelListPage> {
     () async {
       _base = await loadChannels();
       _favs = await _fav.load();
-      _played = await _recent.load();
-      handler.announce = await _announce.load();
+      _saved = await _order.load();
+      handler.announce = await announcePref.load();
+      handler.exitOnUnplug = await exitOnUnplugPref.load();
       _resort();
     }();
     _offerUpdate();
@@ -298,16 +301,17 @@ class _ChannelListPageState extends State<ChannelListPage> {
       );
 
   void _resort() {
-    setState(() => _all = sortChannels(_base, _favs, _played, (c) => c.id));
+    setState(() => _all = sortChannels(_base, _favs, _saved, (c) => c.id));
     _syncChannels();
   }
 
-  /// 목록에서 눌러 재생한 채널만 위로 (앞/뒤 넘기기는 순서를 바꾸지 않는다).
-  Future<void> _play(Channel c) async {
-    handler.playChannel(c);
-    _played = [c.id, ..._played.where((id) => id != c.id)];
+  /// 길게 눌러 끌어 옮기기. 즐겨찾기 묶음 경계를 넘으면 정렬이 도로 묶음 안으로 되돌린다.
+  Future<void> _reorder(int from, int to) async {
+    final l = [..._all]; // onReorderItem: to는 이미 빼낸 뒤 기준
+    l.insert(to, l.removeAt(from));
+    _saved = [for (final c in l) c.id];
     _resort();
-    await _recent.save(_played);
+    await _order.save(_saved);
   }
 
   /// 앞/뒤 넘기기용: 전체 채널을 화면 순서대로 handler에 넘긴다.
@@ -324,7 +328,6 @@ class _ChannelListPageState extends State<ChannelListPage> {
 
   int _taps = 0;
   DateTime _lastTap = DateTime(2000);
-  final _announce = Announce();
 
   void _titleTap() {
     final n = DateTime.now();
@@ -335,34 +338,59 @@ class _ChannelListPageState extends State<ChannelListPage> {
     Navigator.of(context).push(MaterialPageRoute(builder: (_) => const LogPage()));
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(
-          // 숨은 기능: 제목을 연달아(탭 사이 1초 이내) 7번 탭하면 진단 로그
-          title: GestureDetector(
-            onTap: _titleTap,
-            child: const Row(children: [
-              Icon(Icons.radio, color: _accent),
-              SizedBox(width: 8),
-              Text('JH 라디오', style: TextStyle(fontWeight: FontWeight.w800)),
+  /// 상단 도트 그림 + 앱 이름 + 설정. 낮은 창에서는 그림 높이를 화면의 32%로 제한한다.
+  Widget _header(BuildContext context) {
+    const shadow = [Shadow(blurRadius: 4), Shadow(offset: Offset(0, 1), blurRadius: 2)];
+    final size = MediaQuery.sizeOf(context);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light,
+      child: ColoredBox(
+        color: bannerWall,
+        child: SafeArea(
+          bottom: false,
+          child: SizedBox(
+            height: math.min(size.width * bannerAspect, size.height * 0.32),
+            child: Stack(fit: StackFit.expand, children: [
+              StreamBuilder<PlaybackState>(
+                stream: handler.playbackState,
+                builder: (context, snap) => NightBanner(playing: snap.data?.playing ?? false),
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                // 숨은 기능: 제목을 연달아(탭 사이 1초 이내) 7번 탭하면 진단 로그
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _titleTap,
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(14, 10, 14, 10),
+                    child: Text('달빛 라디오',
+                        style: TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.w800, shadows: shadow)),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: 0,
+                top: 0,
+                child: IconButton(
+                  tooltip: '설정',
+                  icon: const Icon(Icons.settings_rounded, shadows: shadow),
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => const SettingsPage())),
+                ),
+              ),
             ]),
           ),
-          actions: [
-            if (Platform.isAndroid)
-              IconButton(
-                tooltip: handler.announce ? '음성 안내 끄기' : '음성 안내 켜기',
-                icon: Icon(handler.announce
-                    ? Icons.record_voice_over_rounded
-                    : Icons.voice_over_off_rounded),
-                color: handler.announce ? _accent : _text4,
-                onPressed: () {
-                  setState(() => handler.announce = !handler.announce);
-                  _announce.save(handler.announce);
-                },
-              ),
-          ],
         ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
         body: Column(children: [
+          _header(context),
           if (_update case final u?) _updateBar(u),
           Expanded(
             child: StreamBuilder<PlaybackState>(
@@ -373,10 +401,16 @@ class _ChannelListPageState extends State<ChannelListPage> {
                   return const Center(
                       child: Text('로딩...', style: TextStyle(color: _text4)));
                 }
-                return ListView.builder(
+                return ReorderableListView.builder(
                   padding: const EdgeInsets.only(bottom: 8),
                   itemCount: _all.length,
-                  itemBuilder: (context, i) => _tile(_all[i], playing),
+                  onReorderItem: _reorder,
+                  buildDefaultDragHandles: false, // Windows의 기본 손잡이는 편성표 버튼을 가린다
+                  itemBuilder: (context, i) => ReorderableDelayedDragStartListener(
+                    key: ValueKey(_all[i].id),
+                    index: i, // 길게 눌러 끈다
+                    child: _tile(_all[i], playing),
+                  ),
                 );
               },
             ),
@@ -392,7 +426,7 @@ class _ChannelListPageState extends State<ChannelListPage> {
       key: ValueKey(c.id),
       color: isCurrent ? const Color(0xFF10213B) : _bg,
       child: InkWell(
-        onTap: () => isCurrent ? showPlayer(context) : _play(c),
+        onTap: () => isCurrent ? showPlayer(context) : handler.playChannel(c),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(children: [
@@ -466,6 +500,96 @@ class _ChannelListPageState extends State<ChannelListPage> {
   }
 }
 
+// ---------- 설정 ----------
+
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key});
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  static const _repo = 'https://github.com/xenix82/jh-radio';
+  late final _info = PackageInfo.fromPlatform();
+
+  Widget _switch(String title, String sub, bool v, void Function(bool) on) => SwitchListTile(
+        title: Text(title),
+        subtitle: Text(sub),
+        value: v,
+        onChanged: (x) => setState(() => on(x)),
+      );
+
+  String _left(DateTime t) {
+    final m = (t.difference(DateTime.now()).inSeconds / 60).ceil();
+    return '$m분 뒤 종료';
+  }
+
+  Future<void> _pickSleep() async {
+    const opts = <int?>[null, 15, 30, 60, 90];
+    final r = await showDialog<int?>(
+      context: context,
+      builder: (c) => SimpleDialog(title: const Text('슬립 타이머'), children: [
+        for (final m in opts)
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(c, m ?? -1),
+            child: Text(m == null ? '끄기' : '$m분 뒤 종료'),
+          ),
+      ]),
+    );
+    if (r == null) return; // 취소
+    setState(() => handler.setSleep(r < 0 ? null : Duration(minutes: r)));
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('설정')),
+        body: ListView(children: [
+          ValueListenableBuilder(
+            valueListenable: handler.sleepAt,
+            builder: (context, t, _) => ListTile(
+              leading: const Icon(Icons.bedtime_outlined),
+              title: const Text('슬립 타이머'),
+              subtitle: Text(t == null ? '꺼짐' : _left(t)),
+              onTap: _pickSleep,
+            ),
+          ),
+          if (Platform.isAndroid) ...[
+            _switch('음성 안내', '화면이 꺼진 채 채널을 넘기면 채널명과 프로그램명을 읽어 줍니다',
+                handler.announce, (v) {
+              handler.announce = v;
+              announcePref.save(v);
+            }),
+            _switch('이어폰 연결이 끊기면 종료', '이어폰·헤드폰·블루투스가 끊기면 재생을 멈추고 앱을 끕니다',
+                handler.exitOnUnplug, (v) {
+              handler.exitOnUnplug = v;
+              exitOnUnplugPref.save(v);
+            }),
+          ],
+          const ListTile(
+            leading: Icon(Icons.swap_vert_rounded),
+            title: Text('채널 순서'),
+            subtitle: Text('목록에서 채널을 길게 눌러 끌면 순서를 바꿀 수 있습니다. 즐겨찾기 채널이 항상 위에 옵니다'),
+          ),
+          const Divider(),
+          FutureBuilder(
+            future: _info,
+            builder: (context, snap) => ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: const Text('버전'),
+              subtitle: Text(snap.data?.version ?? ''),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.code_rounded),
+            title: const Text('GitHub'),
+            subtitle: const Text(_repo),
+            trailing: const Icon(Icons.open_in_new, size: 18),
+            onTap: () => openUrl(_repo),
+          ),
+        ]),
+      );
+}
+
 // ---------- 하단 미니 플레이어 ----------
 
 String _status(Channel c) =>
@@ -530,6 +654,11 @@ class MiniPlayer extends StatelessWidget {
                           onPressed: playing ? handler.pause : handler.play,
                         ),
                         _skipButton(1, 28),
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded),
+                          tooltip: '종료',
+                          onPressed: handler.quit,
+                        ),
                       ]),
                     ),
                   ]),
