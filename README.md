@@ -4,7 +4,7 @@
 
 <img src="docs/screenshots/banner.png" width="640" alt="밤 창가의 라디오와 검은 고양이 도트 그림">
 
-<img src="docs/screenshots/windows.png" width="280" alt="Windows 채널 목록 화면">
+<img src="docs/screenshots/android.jpg" width="260" alt="Android 채널 재생 화면"> <img src="docs/screenshots/windows.png" width="280" alt="Windows 채널 목록 화면">
 
 ## 장점
 
@@ -23,16 +23,10 @@
 
 ## 설치
 
-[**최신 버전 받기**](https://github.com/xenix82/jh-radio/releases/latest)
+**[설치 방법 (처음 설치하는 분)](docs/INSTALL.md)** · [최신 버전 받기](https://github.com/xenix82/jh-radio/releases/latest)
 
-**Android**
-1. `jh-radio-android-x.y.z.apk`를 폰에서 받는다.
-2. 파일을 누르고 "출처를 알 수 없는 앱 설치"를 허용한다.
-
-**Windows**
-1. `jh-radio-windows-x.y.z.zip`을 받아 압축을 푼다.
-2. `app.exe`를 실행한다.
-3. `VCRUNTIME140.dll` 오류가 나면 [Visual C++ 재배포 패키지(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)를 설치한다.
+- **Android**: [앱 받기](https://github.com/xenix82/jh-radio/releases/latest/download/jh-radio.apk) → 파일 누르기 → "출처를 알 수 없는 앱" 허용 → 설치
+- **Windows**: zip을 받아 압축을 풀고 `app.exe` 실행
 
 ---
 
