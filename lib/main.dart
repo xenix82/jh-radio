@@ -33,6 +33,15 @@ const _track = Color(0xFF1E2F4C);
 const _accent = Color(0xFFFF0033); // 유튜브 레드
 const _onAirRed = Color(0xFFFF0033); // ON AIR 뱃지는 키 컬러와 상관없이 빨강
 
+/// 화면과 상관없이 채널 목록(내 순서)과 설정을 핸들러에 채운다: Android Auto는 화면 없이 켠다.
+Future<void> _loadHandler() async {
+  final all = await loadChannels();
+  handler.channels = sortChannels(
+      all, await Favorites().load(), await ChannelOrder().load(), (c) => c.id);
+  handler.announce = await announcePref.load();
+  handler.exitOnUnplug = await exitOnUnplugPref.load();
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
@@ -40,13 +49,14 @@ Future<void> main() async {
       ? await AudioService.init(
           builder: RadioHandler.new,
           config: const AudioServiceConfig(
-            androidNotificationChannelId: 'local.radio.app.playback',
+            androidNotificationChannelId: 'moonlight.playback',
             androidNotificationChannelName: '라디오 재생',
             androidNotificationIcon: 'drawable/ic_stat_radio', // 단색이어야 상태표시줄에 보인다
           ),
         )
       : RadioHandler(); // ponytail: Windows는 audio_service 미지원, 미디어 키/트레이는 추후
   Timer.periodic(const Duration(minutes: 1), (_) => clock.value = DateTime.now());
+  handler.ready = _loadHandler();
   handler.describe = describeChannel;
   clock.addListener(handler.refreshMediaItem); // 프로그램이 바뀌면 알림도 바뀐다
   // 이어폰/헤드폰 연결이 끊기면(유선 뽑힘, 블루투스 끊김) 소리가 스피커로 새지 않게 재생을 끝내고 앱 종료
@@ -265,8 +275,7 @@ class _ChannelListPageState extends State<ChannelListPage> {
       _base = await loadChannels();
       _favs = await _fav.load();
       _saved = await _order.load();
-      handler.announce = await announcePref.load();
-      handler.exitOnUnplug = await exitOnUnplugPref.load();
+      await handler.ready; // 설정은 여기서 읽힌다
       _resort();
     }();
     _offerUpdate();
@@ -509,7 +518,7 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  static const _repo = 'https://github.com/xenix82/jh-radio';
+  static const _repo = 'https://github.com/xenix82/moonlight-radio';
   late final _info = PackageInfo.fromPlatform();
 
   Widget _switch(String title, String sub, bool v, void Function(bool) on) => SwitchListTile(

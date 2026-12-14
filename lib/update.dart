@@ -12,7 +12,7 @@ import 'log.dart';
 Future<(String, String)?> checkUpdate() async {
   try {
     final r = await http
-        .get(Uri.parse('https://api.github.com/repos/xenix82/jh-radio/releases/latest'))
+        .get(Uri.parse('https://api.github.com/repos/xenix82/moonlight-radio/releases/latest'))
         .timeout(const Duration(seconds: 10));
     if (r.statusCode != 200) return null;
     final j = jsonDecode(r.body) as Map<String, dynamic>;

@@ -6,7 +6,7 @@ final _t0 = DateTime.now();
 
 /// 진단 로그 파일 (Android: 앱 code_cache 폴더). 앱을 다시 열어도 남는다. 배포판도 쓴다 (제목 7번 탭으로 보기).
 /// 접속 주소는 직접 찍지 않는다.
-/// 꺼내기: adb exec-out run-as local.radio.app cat code_cache/radio.log
+/// 꺼내기: adb exec-out run-as io.github.xenix82.moonlightradio cat code_cache/radio.log
 final logFile = File('${Directory.systemTemp.path}/radio.log');
 var _n = 0;
 

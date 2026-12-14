@@ -12,7 +12,7 @@ import 'log.dart';
 import 'resolver.dart';
 
 /// Android 네이티브(MainActivity)의 Shazam/구글 노래 찾기. 연 앱 이름, 없으면 null.
-const songChannel = MethodChannel('local.radio.app/song');
+const songChannel = MethodChannel('moonlight/song');
 
 /// media_kit Player를 audio_service(Android 알림/백그라운드)에 연결.
 /// Windows는 audio_service 미지원이라 AudioService.init 없이 이 객체만 직접 쓴다.
@@ -146,6 +146,26 @@ class RadioHandler extends BaseAudioHandler {
 
   /// 앞/뒤 넘기기 대상: 전체 채널 (화면 목록 순서). UI가 바뀔 때마다 넣어준다.
   List<Channel> channels = [];
+
+  /// 화면 없이 시작해도(Android Auto) 채널이 있게 main이 채우는 작업.
+  Future<void> ready = Future.value();
+
+  /// Android Auto의 채널 목록.
+  // ponytail: 즐겨찾기/순서를 바꾸면 차 화면은 다시 연결할 때 반영. 바로 반영하려면 subscribeToChildren.
+  @override
+  Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) async {
+    if (parentMediaId != AudioService.browsableRootId) return const [];
+    await ready;
+    return [for (final c in channels) MediaItem(id: c.id, title: c.name, playable: true)];
+  }
+
+  @override
+  Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) async {
+    await ready;
+    final c = channels.where((c) => c.id == mediaId).firstOrNull;
+    log('car play $mediaId');
+    if (c != null) await playChannel(c);
+  }
 
   @override
   Future<void> skipToNext() => _skip(1);
@@ -286,7 +306,8 @@ class RadioHandler extends BaseAudioHandler {
   @override
   /// 라이브라 일시정지 뒤 이어 듣기는 의미가 없다: 스트림을 새로 열어 지금 방송으로 바로 간다.
   Future<void> play() async {
-    final c = current;
+    await ready;
+    final c = current ?? channels.firstOrNull; // 차에서 처음 '재생'을 누르면 첫 채널
     if (c != null) await playChannel(c);
   }
 

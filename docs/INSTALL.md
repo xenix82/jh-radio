@@ -2,14 +2,14 @@
 
 ## 안드로이드 폰
 
-# [⬇ 앱 받기](https://github.com/xenix82/jh-radio/releases/latest/download/jh-radio.apk)
+# [⬇ 앱 받기](https://github.com/xenix82/moonlight-radio/releases/latest/download/moonlight-radio.apk)
 
 Play 스토어에 없는 앱이라 처음 한 번은 허용이 필요합니다.
 
 1. 위의 **앱 받기**를 누릅니다.
    - 카카오톡 안에서 안 받아지면 오른쪽 아래(또는 위) 메뉴에서 **다른 브라우저로 열기**를 누릅니다.
    - "유해할 수 있는 파일" 안내가 뜨면 **무시하고 다운로드**를 누릅니다.
-2. 다운로드가 끝나면 알림이나 **내 파일 → 다운로드**에서 `jh-radio.apk`를 누릅니다.
+2. 다운로드가 끝나면 알림이나 **내 파일 → 다운로드**에서 `moonlight-radio.apk`를 누릅니다.
 3. "출처를 알 수 없는 앱" 안내가 뜨면 **설정 → 이 출처 허용**을 켜고 뒤로 돌아옵니다.
 4. **설치**를 누릅니다.
 
@@ -22,8 +22,21 @@ Play 스토어에 없는 앱이라 처음 한 번은 허용이 필요합니다.
 
 아이폰에는 설치할 수 없습니다.
 
+### 1.2.0 이하를 쓰던 분
+
+1.3.0부터는 **새 앱으로 따로 설치**됩니다. 새 앱에서 즐겨찾기와 순서를 다시 설정한 뒤 **이전 앱은 삭제**하세요.
+
+### Android Auto에서 쓰기
+
+직접 설치한 앱이라 폰에서 한 번 허용해야 합니다.
+
+1. 폰 **설정**에서 "Android Auto"를 검색해 들어갑니다.
+2. 맨 아래 **버전** 항목을 10번 눌러 개발자 모드를 켭니다.
+3. 오른쪽 위 **⋮ → 개발자 설정 → 알 수 없는 소스**를 켭니다.
+4. 차에 다시 연결하면 앱 목록에 **달빛 라디오**가 보입니다.
+
 ## 윈도우 PC
 
-1. [최신 버전](https://github.com/xenix82/jh-radio/releases/latest)에서 `jh-radio-windows-x.y.z.zip`을 받아 압축을 풉니다.
-2. `app.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다.
+1. [최신 버전](https://github.com/xenix82/moonlight-radio/releases/latest)에서 `moonlight-radio-windows-x.y.z.zip`을 받아 압축을 풉니다.
+2. `moonlight-radio.exe`를 실행합니다. "Windows의 PC 보호" 창이 뜨면 **추가 정보 → 실행**을 누릅니다.
 3. `VCRUNTIME140.dll` 오류가 나면 [Visual C++ 재배포 패키지(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)를 설치합니다.

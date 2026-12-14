@@ -1,4 +1,4 @@
-package local.radio.app
+package io.github.xenix82.moonlightradio
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -31,7 +31,7 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "local.radio.app/song")
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "moonlight/song")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "identify" -> result.success(identify())
@@ -83,12 +83,12 @@ object Locks {
     fun set(ctx: Context, on: Boolean) {
         if (on) {
             cpu = cpu ?: (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jhradio:play")
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "moonlight:play")
                 .apply { setReferenceCounted(false) }
             // ponytail: Android 14+(API 34)는 HIGH_PERF를 LOW_LATENCY로 바꾸고, 그건 화면 꺼짐/백그라운드에선 효과 없음.
             // 대체할 잠금이 없어 그대로 둔다(13 이하에선 효과). 화면 끄고 끊기면 Wi-Fi 절전부터 의심.
             wifi = wifi ?: (ctx.getSystemService(Context.WIFI_SERVICE) as WifiManager)
-                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "jhradio:play")
+                .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "moonlight:play")
                 .apply { setReferenceCounted(false) }
             cpu!!.acquire()
             wifi!!.acquire()

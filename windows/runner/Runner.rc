@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "local.radio" "\0"
-            VALUE "FileDescription", "app" "\0"
+            VALUE "CompanyName", "xenix82" "\0"
+            VALUE "FileDescription", "Moonlight Radio" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 local.radio. All rights reserved." "\0"
-            VALUE "OriginalFilename", "app.exe" "\0"
-            VALUE "ProductName", "app" "\0"
+            VALUE "InternalName", "moonlight-radio" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 xenix82. All rights reserved." "\0"
+            VALUE "OriginalFilename", "moonlight-radio.exe" "\0"
+            VALUE "ProductName", "moonlight-radio" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
