@@ -114,4 +114,8 @@ void main() {
         'https://m.programs.sbs.co.kr/radio/cinetown2l');
     expect(mobileHome('https://program.imbc.com/radio/hellom'), 'https://program.imbc.com/radio/hellom');
   });
+
+  test('CBS 루트 인증서 PEM이 올바르다 (잘못이면 예외)', () {
+    expect(cbsClient, returnsNormally);
+  });
 }

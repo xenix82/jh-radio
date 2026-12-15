@@ -35,7 +35,11 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // 64비트 ARM(요즘 폰)만 담는다: 32비트/x86용 파일을 빼서 APK가 1/3로 줄어든다. 구형 32비트 폰에는 설치 불가.
     }
+
+    // mpv 라이브러리 묶음(jar)은 abiFilters가 안 먹어서 이름으로 뺀다.
+    packaging { jniLibs { excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**") } }
 
     signingConfigs {
         create("release") {

@@ -39,6 +39,44 @@ class BoolPref {
       (await SharedPreferences.getInstance()).setBool(key, v);
 }
 
+/// 숫자 설정 하나 (없거나 깨지면 null).
+class IntPref {
+  final String key;
+  const IntPref(this.key);
+
+  Future<int?> load() async {
+    try {
+      return (await SharedPreferences.getInstance()).getInt(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> save(int v) async => (await SharedPreferences.getInstance()).setInt(key, v);
+}
+
+/// 글자 설정 하나 (없거나 깨지면 null).
+class StringPref {
+  final String key;
+  const StringPref(this.key);
+
+  Future<String?> load() async {
+    try {
+      return (await SharedPreferences.getInstance()).getString(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> save(String v) async => (await SharedPreferences.getInstance()).setString(key, v);
+}
+
+/// 마지막으로 재생한 채널 id: 채널이 없는 상태에서 재생을 누르면 이걸 켠다.
+const lastChannelPref = StringPref('last_channel');
+
+/// 슬립 타이머에서 마지막으로 직접 입력한 분.
+const sleepCustomPref = IntPref('sleep_custom');
+
 /// 화면 음성 안내 (화면이 꺼진 채 채널을 넘길 때). 기본 켬.
 const announcePref = BoolPref('announce', true);
 

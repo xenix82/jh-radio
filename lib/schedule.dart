@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io' show HttpClient, SecurityContext;
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
+import 'cbs_root.dart';
 import 'channel.dart';
 
 class Program {
@@ -224,6 +227,11 @@ bool hasSchedule(Channel c) =>
 String _ymd(DateTime d) =>
     '${d.year}${d.month.toString().padLeft(2, '0')}${d.day.toString().padLeft(2, '0')}';
 
+/// CBS 전용 클라이언트: 기본 신뢰 목록 + DigiCert G5 루트 (cbs_root.dart).
+http.Client cbsClient() => IOClient(HttpClient(
+    context: SecurityContext(withTrustedRoots: true)
+      ..setTrustedCertificatesBytes(utf8.encode(cbsRootPem))));
+
 Future<String> _get(http.Client c, String url) async {
   final r = await c.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
   if (r.statusCode != 200) throw http.ClientException('HTTP ${r.statusCode}');
@@ -262,8 +270,14 @@ Future<List<Program>> _fetch(Channel c, DateTime now) async {
         .map(_ymd)
         .toList();
     if (c.id.startsWith('cbs-')) {
-      final type = c.id == 'cbs-939' ? 'fm' : 'musicFm';
-      return parseCbs(await _get(client, 'https://www.cbs.co.kr/schedule?type=$type'));
+      // 스트림 cbs939 = 음악FM 93.9, cbs981 = 표준FM 98.1 (CBS 홈페이지 플레이어와 같다)
+      final type = c.id == 'cbs-939' ? 'musicFm' : 'fm';
+      final cbs = cbsClient();
+      try {
+        return parseCbs(await _get(cbs, 'https://www.cbs.co.kr/schedule?type=$type'));
+      } finally {
+        cbs.close();
+      }
     }
     if (c.id.startsWith('tbs-')) {
       // ponytail: TBS는 https 인증서가 깨져 있어 http만 된다 (Android는 network_security_config로 허용).

@@ -21,8 +21,28 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
+    private var chan: MethodChannel? = null
+
+    /** 예약 재생으로 열렸으면 잠금 화면 위로 올라와 화면을 켠다. */
+    @Suppress("DEPRECATION")
+    private fun showOverLock(i: Intent?) {
+        if (i?.getBooleanExtra("reserve", false) != true) return
+        window.addFlags(
+            android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        )
+    }
+
+    // 앱이 이미 떠 있을 때 예약 시간이 되면 여기로 온다: Dart에 알려서 재생을 시작하게 한다.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        showOverLock(intent)
+        if (intent.getBooleanExtra("reserve", false)) chan?.invokeMethod("fired", null)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showOverLock(intent)
         // Android 13+: 알림 권한이 없으면 재생 알림/잠금 화면 컨트롤이 안 보인다.
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -31,14 +51,34 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "moonlight/song")
-            .setMethodCallHandler { call, result ->
+        chan = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "moonlight/song")
+        chan!!.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "identify" -> result.success(identify())
                     "lock" -> { Locks.set(applicationContext, call.arguments as Boolean); result.success(null) }
                     "interactive" -> // 화면(LCD)이 켜져 있나
                         result.success((applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive)
                     "speak" -> Speaker.speak(applicationContext, call.arguments as String, result)
+                    "sms" -> { // 문자 참여: 받는 사람에 번호가 채워진 문자 작성 화면. 열 앱이 없으면 false
+                        try {
+                            startActivity(Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:" + android.net.Uri.encode(call.arguments as String))))
+                            result.success(true)
+                        } catch (e: ActivityNotFoundException) {
+                            result.success(false)
+                        }
+                    }
+                    "reserveGet" -> result.success(Reserves.load(applicationContext))
+                    "reserveSet" -> try {
+                        Reserves.save(applicationContext, call.arguments as String)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        android.util.Log.e("moonlight", "reserveSet 실패", e)
+                        result.error("save", e.toString(), null)
+                    }
+                    "reserveNext" -> result.success(Reserves.next(applicationContext))
+                    "reserveTake" -> result.success(Reserves.take(applicationContext))
+                    "volume" -> { Reserves.setVolume(applicationContext, call.arguments as Int); result.success(null) }
+                    "ringtone" -> { Reserves.ringtone(applicationContext, call.arguments as Boolean); result.success(null) }
                     "open" -> { // 새 버전 받기: 브라우저로 연다. 열 앱이 없으면 false
                         try {
                             startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(call.arguments as String)))

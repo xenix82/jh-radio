@@ -7,12 +7,20 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:media_kit/media_kit.dart';
 
 import 'channel.dart';
+import 'favorites.dart' show lastChannelPref;
 import 'hls_relay.dart';
 import 'log.dart';
 import 'resolver.dart';
 
 /// Android 네이티브(MainActivity)의 Shazam/구글 노래 찾기. 연 앱 이름, 없으면 null.
 const songChannel = MethodChannel('moonlight/song');
+
+/// 슬립 타이머 남은 시간 문구: '25분 뒤 종료', '1시간 20분 뒤 종료'.
+String sleepLeft(DateTime t, [DateTime? now]) {
+  final m = ((t.difference(now ?? DateTime.now()).inSeconds) / 60).ceil().clamp(1, 100000);
+  final text = m < 60 ? '$m분' : m % 60 == 0 ? '${m ~/ 60}시간' : '${m ~/ 60}시간 ${m % 60}분';
+  return '$text 뒤 종료';
+}
 
 /// media_kit Player를 audio_service(Android 알림/백그라운드)에 연결.
 /// Windows는 audio_service 미지원이라 AudioService.init 없이 이 객체만 직접 쓴다.
@@ -24,6 +32,7 @@ class RadioHandler extends BaseAudioHandler {
   String? error;
 
   RadioHandler() {
+    sleepAt.addListener(refreshMediaItem); // 켜고 끌 때 알림/잠금 화면 문구도 바로
     player.stream.playing.listen((v) => log('player playing=$v'));
     player.stream.buffering.listen((v) => log('player buffering=$v'));
     player.stream.completed.listen((v) => log('player completed=$v'));
@@ -208,11 +217,14 @@ class RadioHandler extends BaseAudioHandler {
   final sleepAt = ValueNotifier<DateTime?>(null);
   Timer? _sleep;
 
-  void setSleep(Duration? d) {
+  void setSleep(Duration? d) => setSleepAt(d == null ? null : DateTime.now().add(d));
+
+  /// 정해 둔 시각에 끝낸다 (null이면 끔).
+  void setSleepAt(DateTime? t) {
     _sleep?.cancel();
-    sleepAt.value = d == null ? null : DateTime.now().add(d);
-    if (d == null) return;
-    _sleep = Timer(d, () async {
+    sleepAt.value = t;
+    if (t == null) return;
+    _sleep = Timer(t.difference(DateTime.now()), () async {
       sleepAt.value = null;
       if (!_want) return; // 이미 멈췄으면 앱을 끌 이유가 없다
       log('sleep timer → quit');
@@ -255,14 +267,21 @@ class RadioHandler extends BaseAudioHandler {
     final c = current;
     if (c == null || describe == null) return;
     try {
-      final m = await describe!(c);
+      var m = await describe!(c);
+      final t = sleepAt.value; // 알림/잠금 화면에도 남은 시간
+      if (t != null) m = m.copyWith(artist: [?m.artist, sleepLeft(t)].join(' · '));
       if (current == c) mediaItem.add(m);
     } catch (e) {
       log('mediaItem 갱신 실패: $e');
     }
   }
 
+  /// 마지막으로 재생한 채널 id (main이 저장된 값을 채운다).
+  String? lastId;
+
   Future<void> playChannel(Channel c) async {
+    lastId = c.id;
+    lastChannelPref.save(c.id).catchError((Object e) => log('last_channel 저장 실패: $e'));
     _retries = 0;
     _setWant(false); // 진행 중인 재연결 취소
     _setWant(true);
@@ -303,17 +322,51 @@ class RadioHandler extends BaseAudioHandler {
     }
   }
 
+  /// 예약 재생: 시스템 미디어 볼륨을 맞추고 0에서 서서히 키운다(약 20초).
+  /// 20초 안에 소리가 안 나오면 기기 알람음으로 대신 깨운다 (소리가 나오기 시작하면 끈다).
+  /// 60분 뒤에는 슬립 타이머로 끝낸다.
+  Future<void> playReserved(Channel c, int volume) async {
+    log('reserve play ${c.id} vol=$volume');
+    await songChannel.invokeMethod('volume', volume);
+    await player.setVolume(0);
+    await playChannel(c);
+    setSleep(const Duration(minutes: 60));
+    var t = 0, fade = 0, ring = false;
+    try {
+      while (_want && current == c && fade < 20) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        t++;
+        final sounding = player.state.playing && !player.state.buffering;
+        if (sounding) {
+          if (ring) await songChannel.invokeMethod('ringtone', ring = false);
+          await player.setVolume((++fade * 5).toDouble());
+        } else if (t >= 20 && !ring) {
+          log('reserve: 20초 안에 소리 없음 → 알람음');
+          await songChannel.invokeMethod('ringtone', ring = true);
+        }
+      }
+    } finally {
+      await player.setVolume(100); // 끊겼어도 다음에 0으로 남지 않게
+    }
+  }
+
+  void _stopRingtone() {
+    if (Platform.isAndroid) songChannel.invokeMethod('ringtone', false).catchError((Object e) => log('ringtone: $e'));
+  }
+
   @override
   /// 라이브라 일시정지 뒤 이어 듣기는 의미가 없다: 스트림을 새로 열어 지금 방송으로 바로 간다.
   Future<void> play() async {
     await ready;
-    final c = current ?? channels.firstOrNull; // 차에서 처음 '재생'을 누르면 첫 채널
+    // 고른 채널이 없으면(앱을 막 켠 상태, 차에서 처음 '재생') 마지막에 들은 채널, 그것도 없으면 첫 채널
+    final c = current ?? channels.where((c) => c.id == lastId).firstOrNull ?? channels.firstOrNull;
     if (c != null) await playChannel(c);
   }
 
   /// 라이브는 이어 듣지 않으니(play가 새로 연다) 일시정지 = 중계/네트워크까지 멈춤.
   @override
   Future<void> pause() async {
+    _stopRingtone();
     _setWant(false);
     await player.stop();
     await relay.stop();
@@ -322,6 +375,7 @@ class RadioHandler extends BaseAudioHandler {
 
   @override
   Future<void> stop() async {
+    _stopRingtone();
     _setWant(false);
     current = null;
     error = null;
